@@ -37,7 +37,7 @@ Sistema de Punto de Venta (POS) y gestión de inventario construido con **Electr
 │          │          │                                │
 │  ┌───────▼───────┐  │   ┌────────────────────────┐   │
 │  │  Services     │  │   │  React Pages            │   │
-│  │  (lógica de   │  │   │  (16 páginas)           │   │
+│  │  (lógica de   │  │   │  (17 páginas)           │   │
 │  │   negocio)    │  │   └────────────────────────┘   │
 │  └───────┬───────┘  │                                │
 │          │          │   ┌────────────────────────┐   │
@@ -57,7 +57,7 @@ Sistema de Punto de Venta (POS) y gestión de inventario construido con **Electr
 
 | Decisión | Justificación |
 |----------|---------------|
-| **Electron** (no web) | Aplicación de escritorio offline-first, acceso directo al sistema de archivos para backups, impresión térmica nativa |
+| **Electron** (no web) | Aplicación de escritorio local, con acceso nativo a ventanas, diálogos y archivos de respaldo |
 | **SQLite local** (no servidor) | Sin dependencias externas, datos siempre disponibles, ideal para pequeño comercio mono-puesto |
 | **Patrón Puertos-Adaptadores (Hexagonal)** | Separación total entre lógica de negocio (`services/`) y acceso a datos (`ports/` → `persistence/`), facilitando cambios de DB o pruebas |
 | **Prisma Driver Adapter** | En v7, Prisma usa el adaptador `better-sqlite3` directamente sin engine separado, simplificando el empaquetado en Electron |
@@ -69,7 +69,7 @@ Sistema de Punto de Venta (POS) y gestión de inventario construido con **Electr
 
 ## 2. Stack Tecnológico
 
-### 2.1 Electron (v41)
+### 2.1 Electron (^41.9.1)
 
 **¿Qué es?** Framework que permite crear aplicaciones de escritorio multiplataforma usando tecnologías web (Chromium + Node.js). Cada app Electron tiene dos procesos:
 
@@ -82,7 +82,7 @@ Sistema de Punto de Venta (POS) y gestión de inventario construido con **Electr
 
 **Node Integration:** `false` — `require()` y `process` no están disponibles en el renderer.
 
-### 2.2 React 19
+### 2.2 React (^19.2.4)
 
 **¿Qué es?** Biblioteca para construir interfaces de usuario declarativas y basadas en componentes.
 
@@ -94,11 +94,11 @@ Sistema de Punto de Venta (POS) y gestión de inventario construido con **Electr
 - **Framer Motion** para animaciones de entrada/salida de componentes
 - **MUI (Material UI) v9** para DataGrid, temas y componentes base
 
-### 2.3 TypeScript (v6, modo estricto)
+### 2.3 TypeScript (^6.0.2, modo estricto)
 
 Configuración `strict: true` con `noImplicitAny`, `noUnusedLocals`, `noUnusedParameters` y `noFallthroughCasesInSwitch`. Todo el código, tanto en main como en renderer, está escrito en TypeScript.
 
-### 2.4 Vite 8
+### 2.4 Vite (^8.0.4)
 
 Bundler ultrarrápido para desarrollo y producción.
 
@@ -107,7 +107,9 @@ Bundler ultrarrápido para desarrollo y producción.
   2. **Preload** → `dist-electron/index.mjs`
   3. **Renderer** → `dist/`
 
-### 2.5 Prisma ORM v7
+Para Vite 8 se requiere Node.js 20.19+ o 22.12+.
+
+### 2.5 Prisma ORM (^7.8.0)
 
 **¿Qué es?** ORM (Object-Relational Mapper) para TypeScript/Node.js. Genera un cliente tipado a partir del esquema.
 
@@ -118,30 +120,34 @@ import { PrismaClient } from '@prisma/client'
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3'
 
 const prisma = new PrismaClient({
-  adapter: new PrismaBetterSqlite3({ url: 'file:./dev.sqlite3' })
+  adapter: new PrismaBetterSqlite3({ url: process.env.DATABASE_URL! })
 })
 ```
 
-**Ventaja para Electron:** El adaptador elimina la dependencia del binario `query-engine-windows.dll` del engine, simplificando el empaquetado.
+**Empaquetado:** El adaptador evita distribuir el Prisma Query Engine, pero `better-sqlite3` sigue siendo un addon nativo y debe empaquetarse/reconstruirse para Electron.
+
+La URL de la aplicación procede de `DATABASE_URL`; el valor alternativo `file:./dev.sqlite3` de `prisma.config.ts` corresponde al CLI. En desarrollo, `ElectronBackupService` también tiene una ruta propia, por lo que hay que verificar que ambos usen la misma base.
 
 ### 2.6 SQLite con WAL Mode
 
-Base de datos embebida que vive en un solo archivo (`dev.sqlite3`). Optimizaciones aplicadas al conectar:
+Base de datos embebida en un archivo SQLite. En el arranque se aplican estas optimizaciones:
 
 ```sql
 PRAGMA journal_mode = WAL;         -- Mayor rendimiento en lecturas concurrentes
 PRAGMA synchronous = NORMAL;       -- Balance seguridad/velocidad
-PRAGMA cache_size = -64000;        -- 64MB de caché
-PRAGMA foreign_keys = ON;          -- Integridad referencial
+PRAGMA cache_size = 10000;
+PRAGMA temp_store = MEMORY;
 ```
 
 ### 2.7 Zod
 
 Biblioteca de validación de esquemas para TypeScript. En el proyecto se usa para:
 
-- Validar entrada del renderer antes de procesar en el backend
-- Definir esquemas tipados para cada entidad (`productSchema`, `saleSchema`, `clientSchema`, etc.)
-- Refinar datos complejos (ej. `settingsSchema` verifica que las claves estén en `SETTINGS_ALLOWLIST`)
+- Validar las entradas en los handlers y flujos que tienen esquemas definidos (`productSchema`, `saleSchema`, `clientSchema`, entre otros)
+- Aplicar reglas adicionales en los servicios de dominio antes de persistir
+- Restringir las claves de configuración mediante la allowlist disponible
+
+No se debe asumir que todos los argumentos de todos los canales IPC pasan por un esquema Zod.
 
 ### 2.8 Zustand
 
@@ -175,64 +181,50 @@ Logger estructurado (formato JSON). Usado en todo el main process con timestamps
 ```
 POS-VENTA-SIS/
 ├── src/
-│   ├── common/
-│   │   ├── types.ts              # Interfaces compartidas (deprecated)
-│   │   ├── schemas.ts            # Esquemas Zod
-│   │   └── validation.ts         # Validador de contraseñas
 │   ├── shared/
-│   │   ├── errors.ts             # Clases de error: DomainError, NotFoundError, etc.
-│   │   ├── helpers.ts            # buildDateFilter, etc.
+│   │   ├── errors.ts             # Errores de dominio
+│   │   ├── schemas.ts            # Esquemas Zod
+│   │   ├── validation.ts         # Validación de contraseñas
+│   │   ├── types.ts              # Tipos compartidos
 │   │   └── logger.ts             # Pino logger
 │   ├── domain/                   # Capa de dominio (pura, sin dependencias externas)
 │   │   ├── models.ts             # Interfaces de dominio (User, Product, Sale, etc.)
 │   │   ├── dtos.ts               # Data Transfer Objects (CreateUserDTO, etc.)
-│   │   └── ports/                # Interfaces de repositorio (13 puertos)
+│   │   ├── ports/                # Interfaces de repositorio
+│   │   └── value-objects/        # Money, Percentage, TaxRate
 │   ├── infrastructure/           # Implementaciones concretas
-│   │   ├── persistence/          # Repositorios Prisma (11 implementaciones)
+│   │   ├── persistence/          # Repositorios Prisma y mapeadores
 │   │   ├── backup/               # ElectronBackupService
 │   │   └── reports/              # PDFReportGenerator, ExcelReportGenerator
-│   ├── main/                     # Proceso principal de Electron
-│   │   ├── index.ts              # Entry point: bootstrap completo
-│   │   ├── env.ts                # Configuración de entorno (producción/dev)
-│   │   ├── ipc.ts                # Todos los handlers IPC (~70)
-│   │   ├── di/
-│   │   │   ├── container.ts      # Ensamblado de dependencias (DI)
-│   │   │   └── registry.ts       # Acceso global al contenedor
-│   │   ├── auth/
-│   │   │   ├── session.ts        # Sesión en memoria (currentUser)
-│   │   │   ├── authorize.ts      # requireRole(), UnauthorizedError, ForbiddenError
-│   │   │   └── rateLimiter.ts    # Rate limiter (5 intentos, 15 min lockout)
-│   │   ├── services/             # Lógica de negocio (16 servicios)
-│   │   └── utils/
-│   │       ├── ipcWrapper.ts     # wrapeIpc(), sanitizedCatch()
-│   │       ├── migrationRunner.ts# Ejecuta schema.sql en primera ejecución
-│   │       └── pathValidation.ts # assertPathWithin() para backups
-│   ├── preload/
-│   │   └── index.ts              # contextBridge → window.api
-│   ├── pages/                    # 16 páginas React
-│   ├── components/               # Componentes UI reutilizables
-│   ├── hooks/                    # Custom hooks
-│   ├── store/                    # Stores Zustand
-│   ├── lib/
-│   │   └── utils.ts              # cn(), formatCurrency()
-│   ├── styles/
-│   │   └── theme.ts              # Tema MUI oscuro
-│   ├── assets/                   # Imágenes, fuentes
-│   └── App.tsx                   # Root component con rutas
+│   ├── backend/                  # Proceso principal Electron
+│   │   ├── index.ts              # Bootstrap, ventana y ciclo de vida
+│   │   ├── ipc.ts                # Fachada de registro IPC
+│   │   ├── ipc/                  # Siete módulos de handlers por dominio
+│   │   ├── auth/                 # Sesión, autorización y rate limiting
+│   │   ├── di/                   # Contenedor y registro de dependencias
+│   │   ├── services/             # Lógica de aplicación
+│   │   └── utils/                # Migraciones y utilidades IPC
+│   └── frontend/
+│       ├── App.tsx               # Rutas React
+│       ├── preload/index.ts      # contextBridge → window.api
+│       ├── pages/                # 17 páginas React
+│       ├── components/           # Componentes y layout
+│       ├── hooks/                # Hooks de interfaz
+│       ├── store/                # Stores Zustand
+│       ├── lib/                  # Formateadores y utilidades
+│       └── styles/               # Tema MUI
 ├── prisma/
-│   ├── schema.prisma             # Modelo de datos (11 modelos)
-│   ├── schema.sql                # DDL para primera ejecución
+│   ├── schema.prisma             # Modelos Prisma
+│   ├── schema.sql                # DDL para inicializar una base vacía
 │   ├── migrations/               # Migraciones Prisma
 │   ├── seed.ts                   # Datos de prueba
-│   └── prisma.config.ts          # Configuración para CLI de Prisma
-├── packages.json                 # Dependencias y scripts
+├── prisma.config.ts              # Configuración del CLI de Prisma
 ├── vite.config.js                # Configuración de Vite
 ├── electron-builder.config.cjs   # Configuración de empaquetado
 ├── tailwind.config.js            # Configuración de Tailwind
 ├── tsconfig.json                 # TypeScript strict
 ├── index.html                    # HTML entry point
-├── .env                          # Variables de entorno (no versionado)
-└── .env.example                  # Template de .env
+└── package.json                  # Dependencias y scripts
 ```
 
 ---
@@ -244,18 +236,20 @@ POS-VENTA-SIS/
 El arranque sigue este orden:
 
 ```
-1. setupProductionEnv()        → Configura DATABASE_URL
+1. Cargar dotenv y setupProductionEnv() → En paquete, DATABASE_URL usa userData\dev.sqlite3
 2. Crear PrismaClient          → Con adapter better-sqlite3
 3. buildContainer(prisma)      → DI: ensambla todos los servicios
 4. setContainer(container)     → Registro global
 5. app.whenReady()
    ├── prisma.$connect()       → Conexión a SQLite
    ├── PRAGMAs (WAL, cache)    → Optimizaciones SQLite
-   ├── runMigrations()         → schema.sql solo si DB vacía
-   ├── setupIpcHandlers()      → Registra todos los IPC handlers
+   ├── runMigrations()         → schema.sql para base vacía; migraciones incrementales para las existentes
+   ├── setupIpcHandlers()      → Registra los módulos de handlers IPC
    ├── scheduler.start()       → Inicia tareas programadas
    └── createWindow()          → BrowserWindow con preload
 ```
+
+En desarrollo, la app lee `DATABASE_URL` desde el entorno; configura explícitamente la ubicación y confirma que coincide con la base que respaldará el servicio local.
 
 ### 4.2 Inyección de Dependencias (DI)
 
@@ -272,29 +266,28 @@ const container = buildContainer(prisma)
 // Se guarda globalmente
 setContainer(container)
 
-// Cualquier handler lo recupera
-function setupIpcHandlers() {
-  const $ = new Proxy({} as ReturnType<typeof getContainer>, {
-    get: (_, prop) => getContainer()[prop as keyof AppContainer]
-  })
-
-  ipcMain.handle('products:getAll', async () => {
-    return $.productService.getAllProducts()
-  })
-}
+// src/backend/ipc.ts registra handlers agrupados por dominio:
+registerSystemHandlers()
+registerSettingsHandlers()
+registerSalesCashHandlers()
+registerAuthSetupHandlers()
+registerCatalogHandlers()
+registerAdministrationHandlers()
+registerReportHandlers()
 ```
 
 ### 4.3 Servicios de Aplicación
 
 | Servicio | Responsabilidad |
 |----------|----------------|
-| `AuthService` | Login, register, changePassword, password recovery (pregunta de seguridad + token UUID) |
+| `AuthService` | Login, alta inicial de una sola ejecución, cambio de contraseña y recuperación con respuesta, token de un solo uso y mensajes uniformes |
 | `UserService` | CRUD de usuarios + cambio de contraseña admin |
 | `ProductService` | CRUD de productos, control de stock (addStock/removeStock), movimientos de inventario |
-| `SaleService` | Registrar ventas (con validación de stock, caja abierta, cálculo de impuestos), cancelar ventas |
+| `SaleService` | Validar cliente, productos, precios persistidos, descuentos e impuestos; recalcular importes y registrar/anular ventas |
 | `CashRegisterService` | Apertura/cierre de caja, cálculo de diferencias (sobrante/faltante) |
 | `ClientService` | CRUD de clientes, validación de duplicados (DNI, código, RUC) |
 | `CategoryService` | CRUD de categorías |
+| `DiscountService` | CRUD de descuentos y evaluación de actividad, vencimiento y aplicabilidad |
 | `SupplierService` | CRUD de proveedores |
 | `PurchaseService` | Órdenes de compra, recepción (incrementa stock), cancelación |
 | `SettingsService` | CRUD de configuraciones clave/valor, impuestos |
@@ -329,18 +322,18 @@ El `ipcWrapper.ts` captura estos errores y los transforma en respuestas IPC estr
 
 **Problema que resuelve:** En la primera ejecución (DB vacía), se necesita crear todas las tablas. Prisma espera que las migraciones ya existan, pero la app se distribuye empaquetada.
 
-**Solución:** El archivo `prisma/schema.sql` contiene el DDL completo generado con:
+**Solución:** El archivo `prisma/schema.sql` contiene el DDL completo para una base vacía y se genera con:
 ```bash
-npm run db:schema
+pnpm run db:schema
 # Ejecuta: prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script
 ```
 
 El `migrationRunner.ts`:
-1. Verifica si la tabla `users` existe → si sí, salta
-2. Si no, ejecuta todas las sentencias SQL del archivo
-3. Reconecta Prisma para refrescar el caché de esquema
+1. Si no existe `users`, ejecuta el DDL de `schema.sql` y reconecta Prisma.
+2. Si la base ya está inicializada, añade `expires_at` si falta y ejecuta la conversión monetaria exacta cuando detecta el esquema legado.
+3. La migración monetaria conserva una copia previa y valida/converte los datos antes de cambiar el esquema.
 
-**⚠️ Importante:** Cada vez que se modifica `schema.prisma`, hay que regenerar `schema.sql` con `npm run db:schema`.
+**⚠️ Importante:** Si se modifica `schema.prisma`, hay que regenerar `schema.sql` con `pnpm run db:schema` y probar la actualización en una copia de la base. No ejecutar migraciones de desarrollo ni borrar bases o respaldos existentes sin una copia verificada.
 
 ---
 
@@ -374,76 +367,49 @@ Renderer                          Main
 
 ### 5.2 Preload Bridge
 
-El `preload/index.ts` expone funciones seguras al renderer:
+`src/frontend/preload/index.ts` expone un conjunto explícito de métodos; el renderer no recibe `ipcRenderer`:
 
 ```typescript
-// preload.ts
 contextBridge.exposeInMainWorld('api', {
-  // Sin argumentos
+  checkSetupStatus: () => ipcRenderer.invoke('setup:status'),
+  login: (username, password) => ipcRenderer.invoke('auth:login', username, password),
   getSettings: () => ipcRenderer.invoke('settings:getAll'),
-  checkSession: () => ipcRenderer.invoke('auth:checkSession'),
-
-  // Con argumentos
-  login: (user, pass) => ipcRenderer.invoke('auth:login', user, pass),
-  createProduct: (data, userId) => ipcRenderer.invoke('products:create', data, userId),
-
-  // Múltiples argumentos
-  getSalesByPayment: (start, end) => ipcRenderer.invoke('dashboard:getSalesByPayment', start, end),
+  createProduct: (data) => ipcRenderer.invoke('products:create', data),
+  registerSale: (sale, items) => ipcRenderer.invoke('sales:register', sale, items),
 })
 ```
 
-### 5.3 Tipos de Handlers
+El contrato TypeScript de `window.api` está en `src/env.d.ts`. Los métodos que escriben auditoría no aceptan un ID de actor del renderer; el handler obtiene el usuario autenticado desde la sesión principal.
 
-#### Handler Simple (sin auth)
+### 5.3 Autorización y validación de handlers
+
+Los handlers protegidos usan `requireSession` para `ADMIN`/`VENDEDOR` o `requireAdmin` para operaciones reservadas a administradores. Las excepciones públicas incluyen autenticación, recuperación, configuración inicial y verificaciones/utilidades locales que no leen ni modifican datos de negocio protegidos.
+
 ```typescript
-ipcMain.handle("health:check", async () => {
-  try { return await $.dashboardService.getStats(); }
-  catch (error) { return sanitizedCatch(error, 'Error al obtener estadísticas'); }
-})
+ipcMain.handle("products:getAll", requireSession(async (_, search, categoryId) =>
+  $.productService.getAllProducts(search, categoryId)
+));
+
+ipcMain.handle("products:create", wrapIpc(
+  requireAdmin((data) => $.productService.createProduct(data, getSessionUserId())),
+  productSchema,
+));
 ```
 
-#### Handler con Validación Zod + Auth
-```typescript
-ipcMain.handle("clients:create", wrapIpc((clientData, userId) =>
-    $.clientService.createClient(clientData, userId), clientSchema
-))
-// wrapIpc() valida clientData contra clientSchema, y si el handler
-// lanza error, lo transforma en { success: false, message, code }
-```
+### 5.4 Dominios IPC y permisos
 
-#### Handler Raw con Auth Manual
-```typescript
-ipcMain.handle("settings:getAll", async () => {
-  const user = getCurrentUser();
-  if (!user) throw new UnauthorizedError();
-  if (user.role !== 'ADMIN') throw new ForbiddenError(['ADMIN']);
-  return await $.settingsService.getSettings();
-})
-```
+`src/backend/ipc.ts` registra módulos separados por dominio. Los canales incluyen autenticación/configuración, dashboard, ventas/caja, clientes/productos/categorías/descuentos, usuarios, proveedores/compras, configuración, movimientos, respaldos, reportes y funciones de ventana/diálogo.
 
-### 5.4 Lista Completa de Canales IPC
+| Operación | Acceso actual resumido |
+|-----------|------------------------|
+| Login, recuperación y configuración inicial | Públicos; el alta inicial solo se completa una vez |
+| Lecturas operativas de productos, clientes, ventas y configuración fiscal | Sesión `ADMIN` o `VENDEDOR` |
+| Ventas y flujos operativos | Sesión `ADMIN` o `VENDEDOR`; precios, descuentos, impuestos y totales se validan en backend |
+| Cambios de catálogo/stock, anulaciones, bajas de clientes y tareas administrativas | Solo `ADMIN` |
+| Métricas financieras, caja histórica, compras, reportes y gestión de usuarios | Solo `ADMIN` |
+| Diálogos/utilidades locales | No representan autorización a datos de negocio; cada operación de negocio sigue protegida en el proceso principal |
 
-| Prefijo | Canales | Total |
-|---------|---------|-------|
-| `auth:` | login, logout, checkSession, getSecurityQuestion, verifySecurityAnswer, resetPassword, setSecurityQuestion | 7 |
-| `setup:` | status, complete | 2 |
-| `dashboard:` | getStats, getWeeklySales, getLowStock, getSalesByPayment, getTopProducts, getTopClients, getSalesByHour, getCashSummary, getInventoryMetrics, invalidateCache | 10 |
-| `sales:` | getAll, getToday, getLast, getStats, getDetails, register, cancel | 7 |
-| `products:` | getAll, getById, getLowStock, create, update, delete, addStock, removeStock, getMovements | 9 |
-| `clients:` | getAll, getById, create, update, delete | 5 |
-| `categories:` | getAll, getById, create, update, delete | 5 |
-| `cash:` | getOpen, getAll, getDetails, getDailySummary, open, close | 6 |
-| `users:` | getAll, getById, create, update, delete, changePassword | 6 |
-| `settings:` | getAll, update, getTax, updateTax | 4 |
-| `suppliers:` | getAll, getById, create, update, delete | 5 |
-| `purchases:` | getAll, getById, create, receive, cancel, updatePaymentStatus | 6 |
-| `movements:` | getAll | 1 |
-| `backup:` | create, list, restore, delete | 4 |
-| `reports:` | generate, generateReceipt, generateCashClose | 3 |
-| `dialog:` | showConfirm | 1 |
-| `window:` | focus, is-ready | 2 |
-| `health:` | check | 1 |
-| | **Total** | **~70** |
+El preload también declara `modal:create`, `modal:close` y `modal:focus`, pero no se encontraron handlers registrados para esos tres canales; no deben considerarse una funcionalidad disponible.
 
 ---
 
@@ -474,6 +440,7 @@ ipcMain.handle("settings:getAll", async () => {
           ├─ /movements     → <InventoryMovements/> (solo ADMIN)
           ├─ /suppliers     → <Suppliers/>      (solo ADMIN)
           ├─ /purchases     → <Purchases/>      (solo ADMIN)
+          ├─ /discounts     → <Discounts/>      (solo ADMIN)
           └─ /reports       → <Reports/>        (solo ADMIN)
 ```
 
@@ -642,7 +609,7 @@ En `src/infrastructure/persistence/`:
 
 ## 8. Base de Datos
 
-### 8.1 Modelo de Datos (11 tablas)
+### 8.1 Modelo de Datos (15 modelos Prisma)
 
 ```
 ┌───────────┐     ┌──────────────┐     ┌───────────┐
@@ -710,6 +677,10 @@ En `src/infrastructure/persistence/`:
 └───────────────┘
 ```
 
+El diagrama resume las relaciones principales y no dibuja los dos modelos de descuentos: `discounts` y `product_discounts` (relación entre productos y descuentos). `Discount` incluye vencimiento opcional (`expires_at`).
+
+Los importes se persisten como unidades menores enteras (`BigInt` en Prisma y `INTEGER` en SQLite), incluyendo precios, líneas de venta/compra, totales y movimientos de caja. Tasas como `exchange_rate` o `tax_rate` y porcentajes no representan centavos. Para bases antiguas, el proceso principal aplica una migración de conversión respaldada; probar siempre con una copia antes de actualizar.
+
 ### 8.2 Índices
 
 - `products`: category_id, stock+min_stock (compuesto), name, sku, supplier_id
@@ -755,63 +726,30 @@ await prisma.$transaction(async (tx) => {
 
 ### 9.1 Capas de Seguridad
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                    ELECTRON                              │
-│  • Context Isolation: true                               │
-│  • Node Integration: false                               │
-│  • preload script con API específica                     │
-├─────────────────────────────────────────────────────────┤
-│                    AUTENTICACIÓN                         │
-│  • bcrypt (salt rounds=10) para passwords               │
-│  • Rate limiting: 5 intentos → 15 min lockout por user  │
-│  • Política de contraseña: min 8 chars, mayúscula,      │
-│    minúscula, número, especial                          │
-│  • Sesión en memoria (se pierde al reiniciar)           │
-├─────────────────────────────────────────────────────────┤
-│                    AUTORIZACIÓN                          │
-│  • Roles: ADMIN y VENDEDOR                               │
-│  • requireRole('ADMIN') en handlers IPC sensibles       │
-│  • Sidebar oculta rutas de admin para vendedores        │
-├─────────────────────────────────────────────────────────┤
-│                    VALIDACIÓN                            │
-│  • Zod schemas validan toda entrada del renderer        │
-│  • SETTINGS_ALLOWLIST previene keys inválidas           │
-│  • Path validation en backups (solo rutas relativas)    │
-├─────────────────────────────────────────────────────────┤
-│                    STOCK                                 │
-│  • 3 capas: servicio → condición atómica en DB →        │
-│    verificación post-actualización                      │
-├─────────────────────────────────────────────────────────┤
-│                    AUDITORÍA                             │
-│  • audit_logs registra: CREATE_USER, DELETE_USER,       │
-│    CREATE_PRODUCT, STOCK_ENTRADA, SALIDA, CREATE_SALE,  │
-│    CANCEL_SALE, OPEN/CLOSE_CASH_REGISTER, etc.          │
-├─────────────────────────────────────────────────────────┤
-│                    NETWORK                               │
-│  • Content-Security-Policy estricta en producción       │
-│  • Sin conexión a internet (app 100% offline)           │
-└─────────────────────────────────────────────────────────┘
-```
+- **Aislamiento Electron:** `contextIsolation: true`, `nodeIntegration: false`; la interfaz recibe una API limitada mediante preload.
+- **Credenciales y sesión:** contraseñas y respuestas de seguridad con `bcryptjs`; la sesión del proceso principal es en memoria y se pierde al reiniciar.
+- **Rate limiting:** límites separados para login y recuperación; ambos se mantienen en memoria.
+- **Autorización:** roles `ADMIN` y `VENDEDOR`; los handlers sensibles verifican sesión/rol en el proceso principal, sin depender de las rutas ocultas de la UI.
+- **Auditoría:** el actor de las operaciones protegidas se deriva de la sesión principal, no de un identificador enviado por el renderer.
+- **Validación:** Zod se usa en los handlers con esquemas definidos y los servicios aplican reglas de negocio; no todos los argumentos IPC tienen esquema Zod.
+- **Archivos y stock:** restauración/eliminación de respaldos valida rutas; la salida de stock se comprueba en el servicio y en persistencia.
+- **Contenido:** se configura Content-Security-Policy en la aplicación empaquetada. No debe interpretarse como garantía de que toda conexión de red está deshabilitada.
 
 ### 9.2 Rate Limiter
 
-Implementación en memoria con `Map<string, { attempts, lockedUntil }>`:
+Los límites se implementan en memoria mediante mapas separados para login y recuperación; se reinician al cerrar la aplicación.
 
-| Parámetro | Valor |
-|-----------|-------|
-| Intentos máximos | 5 |
-| Duración de bloqueo | 15 minutos (900,000 ms) |
-| Ámbito | Por nombre de usuario |
-| Persistencia | Solo en memoria (se reinicia al cerrar app) |
+| Flujo | Límite | Clave y ventana |
+|-------|--------|-----------------|
+| Login | 5 intentos fallidos; bloqueo de 15 minutos | Nombre de usuario |
+| Recuperación | 5 solicitudes entre consulta y verificación; bloqueo de 1 minuto | Nombre normalizado de usuario |
 
 ### 9.3 Recuperación de Contraseña
 
-1. Usuario ingresa su username
-2. Si tiene pregunta de seguridad configurada, se muestra
-3. Responde la pregunta (case-insensitive)
-4. Si la respuesta es correcta, se genera un **token UUID** con expiración de 10 min
-5. Con ese token, puede cambiar la contraseña
+1. Usuario ingresa su nombre de usuario.
+2. Se muestra la misma indicación genérica; no se revela la pregunta guardada ni si la cuenta existe.
+3. La respuesta se compara de forma normalizada; la verificación correcta genera un token UUID de un solo uso, válido por 10 minutos.
+4. El token permite cambiar la contraseña una sola vez; una respuesta fallida produce un mensaje uniforme y consume el límite de recuperación.
 
 ---
 
@@ -832,23 +770,19 @@ Usuario en Terminal POS
 
 2. Usuario escanea/agrega productos
    └── addItem(product) → zustand useCartStore
-       └── getTotal() → reduce(items, acc + price * qty)
+       └── getTotal() → vista previa del carrito (no es fuente confiable)
 
 3. Usuario selecciona cliente y paga
    └── handleCheckout()
-       ├── Calcular total con impuestos
-       │   └── getTaxInfo(total)
-       │       ├── taxType='percentage' → taxAmount = total * taxRate
-       │       └── total = subtotal + taxAmount
-       │
-       ├── window.api.registerSale(data, items, userId)
+       ├── window.api.registerSale(data, items)
        │   └── IPC 'sales:register'
        │       └── SaleService.registerSale()
-       │           ├── Validar con saleSchema (Zod)
-       │           ├── Verificar caja abierta
-       │           ├── Buscar o crear cliente
-       │           ├── Verificar stock de cada producto
-       │           ├── Calcular impuestos
+       │           ├── Validar los datos de entrada
+       │           ├── Validar cliente, productos y stock
+       │           ├── Obtener precios vigentes desde persistencia
+       │           ├── Comprobar descuentos activos, vencimiento y aplicabilidad
+       │           ├── Recalcular impuestos y todos los totales en backend
+       │           ├── Obtener actor de auditoría desde la sesión principal
        │           └── PrismaSaleRepository.registerSale()
        │               └── $transaction:
        │                   1. sale.create()
@@ -859,9 +793,11 @@ Usuario en Terminal POS
        │                   3. cashRegister.update(total_sales += total)
        │
        ├── setShowSuccess(true)
-       ├── generateTicketPDF() → jsPDF
+       ├── generateTicketPDF() → jsPDF en la interfaz
        └── clearCart()
 ```
+
+El renderer puede mostrar importes calculados para facilitar la interacción, pero el backend vuelve a calcular lo persistido. Los importes se almacenan en unidades menores enteras; los datos del carrito no sustituyen los precios ni las reglas guardadas en la base.
 
 ### 10.2 Login con Rate Limiting
 
@@ -903,49 +839,34 @@ Login.tsx
 
 ```bash
 # Desarrollo
-npm run dev               # Vite dev server + Electron
+pnpm run dev               # Vite dev server + Electron
 
-# Producción (Windows)
-npm run build:win         # 4 pasos:
- 1. npm run db:schema      #   regenera prisma/schema.sql
- 2. prisma generate        #   genera Prisma Client
- 3. vite build             #   compila main + preload + renderer
- 4. electron-builder      #   empaqueta en .exe (Squirrel)
+# Bundles de producción, sin generar instaladores
+pnpm run build
 
-# Producción (Linux)
-npm run build:linux       #   genera .AppImage + .deb
+# Instalador Windows x64 (Squirrel)
+pnpm run build:win         # genera schema.sql, Prisma Client, bundles y paquete
 
-# Ambos
-npm run build:all         #   Windows + Linux
+# Linux x64 (AppImage y DEB)
+pnpm run build:linux
+
+# Ambos sistemas
+pnpm run build:all
+
+# Pruebas
+pnpm run test:run
+pnpm run test:regression
 ```
 
-### 11.2 Composición del Ejecutable
+### 11.2 Contenido y datos de usuario
 
-```
-InventarioPOS.exe
-├── resources/
-│   ├── app.asar              # Código compilado (main + renderer + preload)
-│   │                         # en formato asar (comprimido/encapsulado)
-│   ├── app.asar.unpacked/
-│   │   ├── node_modules/
-│   │   │   ├── .prisma/client/    # Prisma Client + engine
-│   │   │   ├── @prisma/client/    # Runtime de Prisma
-│   │   │   ├── @prisma/engines/   # schema-engine (solo para migraciones)
-│   │   │   ├── better-sqlite3/    # Native addon (rebuilt para Electron)
-│   │   │   └── jszip/            # Para exports Excel
-│   │   └── prisma/
-│   │       └── schema.sql        # DDL para primera ejecución
-│   └── electron.asar         # Runtime de Electron
-├── locales/                  # Traducciones Chromium
-├── dlls/                     # Chromium DLLs
-└── InventarioPOS.exe         # Ejecutable principal
-```
+electron-builder empaqueta `dist/`, `dist-electron/` y las dependencias de Node; desempaqueta los módulos nativos de Prisma y `better-sqlite3`. Se incluyen `prisma/schema.sql` y el SQL de la migración monetaria. El addon `better-sqlite3` debe ser compatible con la versión de Electron de destino.
 
 ### 11.3 Distribución
 
-El instalador Squirrel.Windows se genera en `release 1.0.0/squirrel-windows/`:
-- `InventarioPOS Setup 1.0.0.exe` — Instalador
-- `pos-venta-sis-1.0.0-full.nupkg` — Paquete NuGet (para actualización)
+La configuración actual genera Windows x64 mediante Squirrel y Linux x64 como AppImage y DEB. El nombre del producto es `InventarioPOS`, el identificador de aplicación es `com.inventario.pos` y el directorio de salida está fijado como `sistemaPOS 2.0.0`; no se deriva de `package.json`.
+
+En la versión empaquetada, la base SQLite se guarda como `dev.sqlite3` dentro del directorio `userData` de Electron. Los respaldos se almacenan en una subcarpeta `backups` de ese directorio.
 
 ---
 
@@ -958,123 +879,111 @@ El instalador Squirrel.Windows se genera en `release 1.0.0/squirrel-windows/`:
 git clone <repo>
 cd POS-VENTA-SIS
 
-# 2. Instalar dependencias
-npm install
+# 2. Requisito: Node.js 20.19+ o 22.12+; instalar dependencias
+pnpm install
 
-# 3. Configurar .env (copiar de .env.example)
-cp .env.example .env
-# Editar DATABASE_URL si es necesario (default: file:./dev.sqlite3)
+# 3. Crear .env y definir DATABASE_URL de forma explícita para la base elegida
+# No apuntar a una base existente hasta verificar ruta y respaldo.
 
 # 4. Regenerar Prisma Client + schema.sql
-npm run db:generate
-npm run db:schema
+pnpm run db:generate
+pnpm run db:schema
 
 # 5. Iniciar en modo desarrollo
-npm run dev
+pnpm run dev
 ```
+
+**Atención a las rutas de desarrollo:** `prisma.config.ts` usa `file:./dev.sqlite3` como alternativa para el CLI; `ElectronBackupService` construye la ruta `<proyecto>/prisma/dev.sqlite3` cuando no está empaquetado. Configura y verifica que la app y los respaldos apunten a la misma base. No muevas ni sobrescribas datos existentes sin una copia aislada verificada.
 
 ### 12.2 Modificar la Base de Datos
 
 ```bash
 # 1. Editar prisma/schema.prisma
-# 2. Crear migración
-npm run db:migrate
+# 2. Crear migración Prisma (solo con una base de desarrollo aislada)
+pnpm run db:migrate
 
 # 3. Regenerar schema.sql (importante para producción)
-npm run db:schema
+pnpm run db:schema
 
 # 4. Verificar que prisma/schema.sql tenga los cambios
 ```
 
+El arranque no ejecuta automáticamente cualquier migración arbitraria del directorio Prisma: inicializa bases vacías desde `schema.sql` y aplica las migraciones incrementales explícitamente implementadas en `migrationRunner.ts`. Para nuevas versiones, define y prueba el camino de migración sobre una copia representativa.
+
 ### 12.3 Agregar un Nuevo IPC Handler
 
 ```typescript
-// 1. Preload — src/preload/index.ts
-contextBridge.exposeInMainWorld('api', {
-  ...existingApis,
-  nuevoMetodo: (arg1, arg2) => ipcRenderer.invoke('nuevo:canal', arg1, arg2),
-});
+// 1. Implementar la operación en el servicio de dominio y sus puertos/adaptadores.
 
-// 2. Handler — src/main/ipc.ts
-ipcMain.handle("nuevo:canal", wrapIpc((arg1, arg2) =>
-    $.miService.miMetodo(arg1, arg2), miSchema
+// 2. Handler — src/backend/ipc/<dominio>Handlers.ts
+ipcMain.handle("clients:create", wrapIpc(
+  requireSession((data) => $.clientService.createClient(data, getSessionUserId())),
+  clientSchema,
 ));
 
-// 3. Servicio — src/main/services/MiService.ts (si no existe)
-export class MiService {
-  constructor(private repo: IMiRepository) {}
-  async miMetodo(arg1: string, arg2: number) {
-    // lógica de negocio
-  }
-}
+// El actor de auditoría se deriva de la sesión principal, no se acepta del renderer.
 
-// 4. Puerto — src/domain/ports/IMiRepository.ts (si no existe)
-export interface IMiRepository {
-  buscar(): Promise<...>;
-}
+// 3. Exponer únicamente el método necesario en el preload
+// src/frontend/preload/index.ts
+contextBridge.exposeInMainWorld('api', {
+  createClient: (data) => ipcRenderer.invoke('clients:create', data),
+});
 
-// 5. Repositorio — src/infrastructure/persistence/PrismaMiRepository.ts
-export class PrismaMiRepository implements IMiRepository {
-  constructor(private prisma: PrismaClient) {}
-  async buscar() { return this.prisma.miModelo.findMany(); }
-}
-
-// 6. DI — src/main/di/container.ts
-// Agregar al buildContainer()
-const miRepo = new PrismaMiRepository(prisma);
-const miService = new MiService(miRepo);
-// Incluir en el return
+// 4. Actualizar el contrato público de TypeScript — src/env.d.ts
+// 5. Registrar el módulo/domain handler en src/backend/ipc.ts
+// 6. Añadir o extender pruebas IPC para permisos, argumentos y auditoría
 ```
 
 ### 12.4 Agregar una Nueva Página
 
 ```typescript
-// 1. Crear src/pages/MiPagina.tsx
+// 1. Crear src/frontend/pages/MiPagina.tsx
 export default function MiPagina() { ... }
 
-// 2. App.tsx — lazy import + ruta
+// 2. src/frontend/App.tsx — lazy import + ruta
 const MiPagina = lazy(() => import('./pages/MiPagina.tsx'));
 
 // Dentro de <Routes> dentro de MainLayout:
 <Route path="mi-ruta" element={<MiPagina />} />
 
-// 3. Sidebar — agregar a routes[]
+// 3. src/frontend/components/layout/Sidebar.tsx — agregar a routes[]
 { name: 'Mi Pagina', path: '/mi-ruta', icon: MiIcone },
 ```
 
 ### 12.5 Pruebas
 
 ```bash
-# Ejecutar tests
-npm test              # modo watch
-npm run test:run      # una sola ejecución
+# Ejecutar pruebas
+pnpm test                 # modo watch
+pnpm run test:run         # suite completa, una ejecución
+pnpm run test:regression  # setup, IPC, ventas, recuperación y dinero exacto
 
-# Los tests existentes están en src/shared/__tests__/security.test.ts
-# y src/main/services/__tests__/*.test.ts
+# Las pruebas se encuentran junto a los módulos en src/backend, src/domain
+# y src/infrastructure.
 ```
 
 ### 12.6 Linting
 
 ```bash
-npm run lint
-# ESLint con TypeScript + react-hooks + security rules
+pnpm run lint
+# ESLint con TypeScript, react-hooks y reglas de seguridad
 ```
+
+El proyecto no tiene un workflow CI configurado; los comandos se ejecutan localmente.
 
 ---
 
 ## Apéndice: Preguntas Frecuentes
 
 **¿Dónde se guarda la base de datos?**
-- En desarrollo: `./dev.sqlite3` (raíz del proyecto)
-- En producción: `%APPDATA%/InventarioPOS/dev.sqlite3`
+- En desarrollo: ubicación establecida por `DATABASE_URL`; verifica que coincida con la ruta usada por el servicio de respaldos.
+- En producción: `dev.sqlite3` bajo el directorio `userData` de Electron (por ejemplo, `%APPDATA%/InventarioPOS/dev.sqlite3` en Windows).
 
-**¿Cómo reinicio la app desde cero?**
-1. Cerrar la aplicación
-2. Eliminar `dev.sqlite3` y `scheduler-state.json`
-3. Iniciar la app → se ejecutará el Setup nuevamente
+**¿Cómo pruebo el alta o una migración desde cero?**
+Usa una copia aislada de la base o un archivo de prueba temporal. No borres ni sobrescribas `dev.sqlite3` o los respaldos de datos existentes para reiniciar la aplicación.
 
 **¿Por qué no se actualiza el frontend cuando cambio código del main process?**
-Vite hot-reload solo aplica al renderer. Para cambios en `src/main/`, debes cerrar la ventana de Electron y reiniciar `npm run dev`.
+Vite hot-reload solo aplica al renderer. Para cambios en `src/backend/`, debes cerrar la ventana de Electron y reiniciar `pnpm run dev`.
 
 **¿Cómo hago backup de los datos?**
 Desde Ajustes → Backups, o automáticamente cada día. Los backups se guardan comprimidos (gzip) en la carpeta `backups/`.

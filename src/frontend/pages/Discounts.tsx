@@ -4,6 +4,13 @@ import { useToast } from '../hooks/useToast.ts';
 import Modal from '../components/ui/Modal.tsx';
 import DataTable from '../components/ui/DataTable.tsx';
 
+const toDateInputValue = (value: string | Date | null | undefined) => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+};
+
 export default function Discounts() {
   const [discounts, setDiscounts] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -22,6 +29,7 @@ export default function Discounts() {
     category_id: null as number | null,
     product_ids: [] as number[],
     min_purchase_amount: null as number | null,
+    expires_at: '',
   });
 
   const [categories, setCategories] = useState<any[]>([]);
@@ -80,6 +88,7 @@ export default function Discounts() {
       category_id: null,
       product_ids: [],
       min_purchase_amount: null,
+      expires_at: '',
     });
     setIsModalOpen(true);
   };
@@ -95,6 +104,7 @@ export default function Discounts() {
       category_id: discount.category_id ?? null,
       product_ids: discount.products?.map((p: any) => p.product_id) || [],
       min_purchase_amount: discount.min_purchase_amount ?? null,
+      expires_at: toDateInputValue(discount.expires_at),
     });
     setIsModalOpen(true);
   };
@@ -112,6 +122,9 @@ export default function Discounts() {
         ...formData,
         category_id: formData.applicable_to === 'CATEGORY' ? formData.category_id : null,
         product_ids: formData.applicable_to === 'SPECIFIC' ? formData.product_ids : [],
+        expires_at: formData.expires_at
+          ? new Date(`${formData.expires_at}T23:59:59.999`).toISOString()
+          : null,
       };
 
       if (selectedDiscount) {
@@ -192,6 +205,16 @@ export default function Discounts() {
           {d.is_active ? 'Sí' : 'No'}
         </span>
       ),
+    },
+    {
+      header: 'Vigencia',
+      render: (d: any) => {
+        if (!d.expires_at) return 'Sin vencimiento';
+        const expiresAt = new Date(d.expires_at);
+        return expiresAt.getTime() <= Date.now()
+          ? <span className="text-red-400">Vencido</span>
+          : `Hasta ${expiresAt.toLocaleDateString()}`;
+      },
     },
     {
       header: 'Acciones',
@@ -392,6 +415,18 @@ export default function Discounts() {
                 })
               }
               placeholder="Dejar vacío para aplicar sin mínimo"
+              className="w-full px-4 py-2 bg-[#1f2028] border border-[#2e303a] rounded-lg text-white focus:outline-none focus:border-primary"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-gray-300 mb-1">
+              Vence el <span className="text-gray-500">(opcional; vigente hasta el final del día)</span>
+            </label>
+            <input
+              type="date"
+              value={formData.expires_at}
+              onChange={(e) => setFormData({ ...formData, expires_at: e.target.value })}
               className="w-full px-4 py-2 bg-[#1f2028] border border-[#2e303a] rounded-lg text-white focus:outline-none focus:border-primary"
             />
           </div>

@@ -35,6 +35,24 @@ export class PrismaUserRepository implements IUserRepository {
     }) as unknown as User;
   }
 
+  async createInitial(data: CreateUserDTO): Promise<User | null> {
+    const inserted = await this.prisma.$executeRaw`
+      INSERT INTO "users" (
+        "username", "password_hash", "role", "security_question", "security_answer_hash", "created_at", "updated_at"
+      )
+      SELECT
+        ${data.username}, ${data.password_hash}, ${data.role}, ${data.security_question ?? null}, ${data.security_answer_hash ?? null},
+        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+      WHERE NOT EXISTS (SELECT 1 FROM "users")
+    `;
+
+    if (inserted === 0) return null;
+    return this.prisma.user.findUnique({
+      where: { username: data.username },
+      select: { id: true, username: true, role: true, created_at: true, updated_at: true },
+    }) as unknown as User | null;
+  }
+
   async update(id: number, data: UpdateUserDTO): Promise<User> {
     return this.prisma.user.update({
       where: { id }, data,

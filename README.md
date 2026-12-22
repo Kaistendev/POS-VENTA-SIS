@@ -24,8 +24,8 @@
 - **Métodos de Pago:** Diferenciación entre pagos en Efectivo y Tarjeta.
 - **Validación de Stock:** Impide ventas si no hay stock suficiente.
 - **Tickets Profesionales:** Generación automática de tickets en PDF.
-- **Cancelación de Ventas:** Restaura automáticamente el stock.
-- **Soporte para Impresoras Térmicas:** Ticket optimizado para impresión.
+- **Anulación de Ventas:** Disponible para administradores; revierte el stock y los importes asociados.
+- **Comprobantes:** Generación y exportación de recibos en PDF; no se integra directamente con una impresora térmica.
 
 ### 3. 🏦 Control de Caja (Cash Management)
 - **Seguridad Contable:** Bloqueo automático de ventas si no se ha realizado la apertura de caja.
@@ -36,18 +36,18 @@
 - **Cálculo de Esperado:** Fondo inicial + Ventas totales vs. Real.
 
 ### 4. 📦 Gestión Completa de Inventario
-- **CRUD de Productos:** Crear, leer, actualizar y eliminar productos.
+- **CRUD de Productos:** Administradores crean, editan y eliminan productos; el personal de ventas consulta el catálogo.
 - **Control de Stock:**
   - Añadir stock (ENTRADA - Compras, Ajustes)
   - Reducir stock (SALIDA - Ventas, Roturas)
   - Alertas de stock bajo automáticas
-  - Historial completo de movimientos con filtro por producto
+  - Historial de movimientos por producto
 - **Categorías:** Organización de productos por categorías.
 - **Búsqueda Avanzada:** Filtrar por nombre, SKU o descripción.
 - **Movimientos de Inventario:** Auditoría completa de entradas y salidas (Solo Admin).
 
 ### 5. 👥 Gestión de Clientes
-- **CRUD Completo:** Crear, leer, actualizar y eliminar clientes.
+- **Gestión de clientes:** Crear y editar para usuarios autenticados; eliminar requiere rol administrador.
 - **Búsqueda Inteligente:** Por DNI, nombre, código o RUC.
 - **Validación de Datos:** Prevención de duplicados.
 - **Historial de Compras:** Seguimiento de ventas por cliente.
@@ -56,10 +56,17 @@
 - **Autenticación Segura:** Login con bcrypt.
 - **Control de Roles:** Administrador y Vendedor.
 - **Protección de Rutas:** Los vendedores no pueden acceder a módulos administrativos (Categorías, Usuarios, Movimientos, Cierres, Ajustes).
-- **Auditoría Completa:** Registro de todas las acciones críticas en `audit_logs`.
+- **Auditoría:** Las operaciones instrumentadas se registran en `audit_logs`; el actor protegido procede de la sesión del proceso principal.
 - **Gestión de Usuarios:** Crear, editar, cambiar contraseña y eliminar usuarios (Solo Admin).
+- **Recuperación de contraseña:** verificación mediante respuesta de seguridad, mensajes no enumerables y limitación de intentos.
 
-### 7. ⚙️ UI/UX Moderna
+### 7. 📑 Compras, descuentos, reportes y respaldos
+- Gestión de proveedores y compras; recibir compras aumenta el stock y registra movimientos.
+- Descuentos activos, aplicabilidad y fecha de vencimiento opcional.
+- Reportes de ventas, inventario y caja exportables en PDF/Excel.
+- Respaldos comprimidos, restauración y respaldo programado.
+
+### 8. ⚙️ UI/UX Moderna
 - **Temas Oscuros:** Interfaz elegante con colores suaves.
 - **Sidebar Colapsable:** Con atajo de teclado `Ctrl+B`.
 - **Skeleton Loaders:** Feedback visual durante la carga de datos.
@@ -75,8 +82,8 @@
 ### Backend (Electron Main Process)
 - **Runtime:** Electron (Node.js)
 - **Language:** TypeScript (strict mode)
-- **ORM:** Prisma 6.2.1
-- **Database:** SQLite (WAL mode optimizado)
+- **ORM:** Prisma 7 (`@prisma/client` y CLI declarados como `^7.8.0`)
+- **Database:** SQLite con `better-sqlite3` y el adaptador de Prisma; importes persistidos en unidades menores enteras.
 - **Validation:** Zod
 - **Authentication:** bcryptjs
 
@@ -100,7 +107,7 @@
 
 ## 📋 Requisitos Previos
 
-- **Node.js** 18 o superior
+- **Node.js** 20.19+ o 22.12+ (requisito de Vite 8)
 - **pnpm**
 
 ---
@@ -118,20 +125,22 @@ cd POS-VENTA-SIS
 pnpm install
 ```
 
-### 3. Configurar SQLite
-SQLite viene integrado con el proyecto, solo asegurate de que el archivo `dev.sqlite3` se genere en la carpeta `prisma/`.
+### 3. Configurar la base de datos de desarrollo
+Define explícitamente `DATABASE_URL` en `.env` para que la aplicación y el servicio de respaldos apunten al mismo archivo. Prisma CLI usa `file:./dev.sqlite3` como alternativa, mientras que `ElectronBackupService` construye `prisma/dev.sqlite3` en desarrollo; verifica las rutas antes de operar sobre datos existentes y no muevas la base sin una copia verificada.
 
-### 4. Ejecutar Migraciones
+### 4. Preparar Prisma
 ```bash
 # Generar Prisma Client
 pnpm run db:generate
 
-# Ejecutar migraciones
+# Solo en una base de desarrollo aislada; no aplica automáticamente las migraciones al abrir la app
 pnpm run db:migrate
 
 # (Opcional) Poblar con datos de prueba
 pnpm run db:seed
 ```
+
+En una instalación empaquetada, la aplicación crea el esquema desde `schema.sql` cuando la base está vacía y ejecuta solo las migraciones incrementales explícitamente implementadas en `migrationRunner.ts`. La base empaquetada se guarda en el directorio `userData` de Electron; respalda los datos antes de cambiar de versión.
 
 ### 5. Iniciar la Aplicación
 ```bash
@@ -150,18 +159,23 @@ pnpm run dev              # Iniciar en modo desarrollo
 ### Base de Datos
 ```bash
 pnpm run db:generate      # Generar Prisma Client
-pnpm run db:migrate       # Ejecutar migraciones (desarrollo)
-pnpm run db:migrate:deploy # Ejecutar migraciones (producción)
+pnpm run db:migrate       # Migraciones de desarrollo; usar solo con base aislada
+pnpm run db:migrate:deploy # CLI Prisma; no lo ejecuta automáticamente la aplicación
 pnpm run db:seed          # Poblar base de datos
 pnpm run db:studio        # Abrir Prisma Studio (GUI)
-pnpm run db:reset         # Resetear base de datos (⚠️ elimina datos)
+pnpm run db:reset         # Destructivo: solo sobre una base de desarrollo aislada
 pnpm run db:validate      # Validar esquema Prisma
 ```
 
 ### Build
 ```bash
 pnpm run build            # Compilar para producción
+pnpm run build:win        # Instalador Windows x64 (Squirrel)
+pnpm run build:linux      # AppImage y DEB Linux x64
+pnpm run build:all        # Windows y Linux
 pnpm run lint             # Ejecutar linter
+pnpm run test:run         # Ejecutar todas las pruebas una vez
+pnpm run test:regression  # Suite de regresión prioritaria
 ```
 
 ---
@@ -172,28 +186,18 @@ pnpm run lint             # Ejecutar linter
 ```
 POS-VENTA-SIS/
 ├── src/
-│   ├── common/           # Tipos y esquemas compartidos (Zod)
-│   │   ├── types.ts      # Interfaces TypeScript
-│   │   └── schemas.ts    # Esquemas de validación Zod
-│   ├── main/             # Proceso principal de Electron
-│   │   ├── index.ts      # Punto de entrada
-│   │   ├── ipc.ts        # Manejadores IPC
-│   │   ├── services/     # Lógica de negocio
-│   │   ├── repositories/ # Capa de acceso a datos (Prisma)
-│   │   └── prisma/       # Cliente Prisma
-│   ├── preload/          # Scripts de precarga de Electron
-│   └── pages/           # Frontend React (Páginas)
-│       ├── Dashboard.tsx
-│       ├── Sales.tsx
-│       ├── SalesHistory.tsx
-│       ├── Products.tsx
-│       ├── Categories.tsx
-│       ├── Clients.tsx
-│       ├── Cash.tsx
-│       ├── CashHistory.tsx
-│       ├── InventoryMovements.tsx
-│       ├── Users.tsx
-│       └── Settings.tsx
+│   ├── backend/          # Proceso principal Electron y servicios
+│   │   ├── index.ts      # Ciclo de vida, ventana e inicialización
+│   │   ├── ipc.ts        # Fachada que registra handlers por dominio
+│   │   ├── ipc/          # Handlers y utilidades compartidas IPC
+│   │   ├── auth/         # Sesión, autorización y rate limiting
+│   │   ├── di/           # Contenedor de dependencias
+│   │   ├── services/     # Reglas de aplicación
+│   │   └── utils/        # Migraciones y utilidades del backend
+│   ├── domain/           # Modelos, DTOs, puertos y objetos de valor
+│   ├── infrastructure/   # Adaptadores de persistencia, reportes y backups
+│   ├── frontend/         # App React, páginas, componentes, stores y preload
+│   └── shared/           # Esquemas, tipos, errores y utilidades compartidas
 ├── prisma/
 │   ├── schema.prisma     # Esquema de base de datos
 │   ├── migrations/       # Migraciones
@@ -203,10 +207,11 @@ POS-VENTA-SIS/
 
 ### Patrón de Diseño
 **Arquitectura en Capas:**
-1. **Capa IPC** (`ipc.ts`) - Comunicación Electron
-2. **Capa de Servicios** (`services/`) - Lógica de negocio y validación
-3. **Capa de Repositorios** (`repositories/`) - Acceso a datos con Prisma
-4. **Capa Común** (`common/`) - Tipos y esquemas compartidos
+1. **Interfaz** (`src/frontend/`) - React y una API limitada expuesta por preload.
+2. **Proceso principal** (`src/backend/`) - Handlers IPC, autorización, sesión y servicios.
+3. **Dominio** (`src/domain/`) - Contratos y reglas independientes de Prisma/Electron.
+4. **Infraestructura** (`src/infrastructure/`) - Adaptadores Prisma/SQLite, reportes y respaldos.
+5. **Compartido** (`src/shared/`) - Validación, errores y tipos comunes.
 
 ---
 
@@ -215,100 +220,27 @@ POS-VENTA-SIS/
 - ✅ **Context Isolation** habilitado en Electron
 - ✅ **Node Integration** deshabilitado
 - ✅ **Contraseñas hasheadas** con bcryptjs
-- ✅ **Validación de entradas** con Zod
-- ✅ **Auditoría completa** de todas las acciones críticas
-- ✅ **Control de Roles:** Admin vs Vendedor
-- ✅ **Rutas Protegidas:** Ocultas para vendedores
-- ✅ **Variables de entorno** para datos sensibles
+- ✅ **Validación de entradas** con Zod en los límites y operaciones que la definen
+- ✅ **Autorización en el proceso principal:** los handlers sensibles verifican sesión y rol
+- ✅ **Actor de auditoría:** se obtiene de la sesión del proceso principal, no de un `userId` del renderer
+- ✅ **Roles:** `ADMIN` y `VENDEDOR`; la interfaz oculta opciones administrativas y el backend aplica los permisos
+- ✅ **Alta inicial de una sola ejecución** y limitación de intentos en login y recuperación
+- ✅ **Importes exactos:** se persisten como unidades menores enteras; los totales de venta se calculan en backend
 
 ---
 
-## 🎯 IPC Endpoints Disponibles
+## 🧩 API de la interfaz
 
-### Health Check
-```javascript
-ipcRenderer.invoke('health:check')
+El renderer usa exclusivamente los métodos seleccionados de `window.api`, expuestos por `src/frontend/preload/index.ts`; no debe invocar `ipcRenderer` directamente. El contrato tipado está en `src/env.d.ts`.
+
+```typescript
+await window.api.getDashboardStats();
+await window.api.getAllProducts(search, categoryId);
+await window.api.registerSale(saleData, itemsData);
+await window.api.createBackup(label);
 ```
 
-### Dashboard
-```javascript
-ipcRenderer.invoke('dashboard:getStats', startDate, endDate)
-ipcRenderer.invoke('dashboard:getWeeklySales', days)
-ipcRenderer.invoke('dashboard:getLowStock', limit)
-ipcRenderer.invoke('dashboard:getSalesByPayment', startDate, endDate)
-ipcRenderer.invoke('dashboard:getTopProducts', limit, startDate, endDate)
-ipcRenderer.invoke('dashboard:getTopClients', limit, startDate, endDate)
-ipcRenderer.invoke('dashboard:getSalesByHour', startDate, endDate)
-ipcRenderer.invoke('dashboard:getCashSummary', startDate, endDate)
-ipcRenderer.invoke('dashboard:getInventoryMetrics')
-ipcRenderer.invoke('dashboard:invalidateCache')
-```
-
-### Cash Register
-```javascript
-ipcRenderer.invoke('cash:getOpen')
-ipcRenderer.invoke('cash:getAll', startDate, endDate)
-ipcRenderer.invoke('cash:getDetails', registerId)
-ipcRenderer.invoke('cash:getDailySummary', registerId)
-ipcRenderer.invoke('cash:open', openingAmount, userId)
-ipcRenderer.invoke('cash:close', registerId, closingAmount, userId)
-```
-
-### Categories
-```javascript
-ipcRenderer.invoke('categories:getAll', search)
-ipcRenderer.invoke('categories:getById', id)
-ipcRenderer.invoke('categories:create', data, userId)
-ipcRenderer.invoke('categories:update', id, data, userId)
-ipcRenderer.invoke('categories:delete', id, userId)
-```
-
-### Clients
-```javascript
-ipcRenderer.invoke('clients:getAll', search)
-ipcRenderer.invoke('clients:getById', id)
-ipcRenderer.invoke('clients:create', data, userId)
-ipcRenderer.invoke('clients:update', id, data, userId)
-ipcRenderer.invoke('clients:delete', id, userId)
-```
-
-### Products
-```javascript
-ipcRenderer.invoke('products:getAll', search, categoryId)
-ipcRenderer.invoke('products:getById', id)
-ipcRenderer.invoke('products:getLowStock')
-ipcRenderer.invoke('products:create', data, userId)
-ipcRenderer.invoke('products:update', id, data, userId)
-ipcRenderer.invoke('products:delete', id, userId)
-ipcRenderer.invoke('products:addStock', productId, quantity, userId)
-ipcRenderer.invoke('products:removeStock', productId, quantity, userId)
-ipcRenderer.invoke('products:getMovements', productId, limit)
-```
-
-### Sales
-```javascript
-ipcRenderer.invoke('sales:getAll', startDate, endDate, clientId, registerId)
-ipcRenderer.invoke('sales:getToday')
-ipcRenderer.invoke('sales:getStats', startDate, endDate)
-ipcRenderer.invoke('sales:getDetails', saleId)
-ipcRenderer.invoke('sales:register', saleData, itemsData, userId)
-ipcRenderer.invoke('sales:cancel', saleId, userId)
-```
-
-### Users
-```javascript
-ipcRenderer.invoke('users:getAll')
-ipcRenderer.invoke('users:getById', id)
-ipcRenderer.invoke('users:create', data, createdBy)
-ipcRenderer.invoke('users:update', id, data, updatedBy)
-ipcRenderer.invoke('users:delete', id, deletedBy)
-ipcRenderer.invoke('users:changePassword', userId, newPassword, changedBy)
-```
-
-### Inventory Movements
-```javascript
-ipcRenderer.invoke('movements:getAll')
-```
+La API agrupa operaciones de autenticación/configuración, dashboard, ventas/caja, catálogo/clientes/descuentos, compras/proveedores, usuarios, respaldos y reportes. Los argumentos de auditoría no se reciben desde la interfaz: el backend deriva el actor de la sesión.
 
 ---
 
@@ -323,8 +255,12 @@ ipcRenderer.invoke('movements:getAll')
 - **sales** - Ventas
 - **sale_items** - Detalle de ventas
 - **inventory_movements** - Movimientos de inventario
+- **suppliers**, **purchases**, **purchase_items** - Proveedores y compras
+- **discounts**, **product_discounts** - Descuentos y productos aplicables
 - **audit_logs** - Registro de auditoría
 - **settings** - Configuraciones del sistema
+
+Los importes monetarios se almacenan en unidades menores enteras (`BigInt` en Prisma/`INTEGER` en SQLite); porcentajes y tasas conservan sus escalas propias. El arranque incluye migraciones incrementales específicas, pero no ejecuta automáticamente cualquier archivo de migración Prisma.
 
 ### Optimizaciones
 - ✅ Índices en columnas de búsqueda frecuente
@@ -335,55 +271,17 @@ ipcRenderer.invoke('movements:getAll')
 
 ---
 
-## 🚀 Próximas Mejoras (Roadmap)
+## 🗺️ Estado y trabajo futuro
 
-### 1. **Módulo de Proveedores y Compras (Crítico)**
-   - Crear tabla `suppliers` (Proveedores)
-   - Crear tabla `purchases` (Compras/Órdenes)
-   - Al recibir compra, incrementar stock automáticamente
-   - Generar movimiento de inventario tipo `COMPRA`
-   - Cálculo de costo de mercancía vendida
+Proveedores, compras, reportes, impuestos, respaldos, descuentos y caché del dashboard ya forman parte del proyecto; no son tareas pendientes. El backlog vigente de correcciones, sus dependencias y criterios de aceptación está en [`PLAN_CORRECCIONES.md`](PLAN_CORRECCIONES.md).
 
-### 2. **Exportación de Reportes**
-   - Botón para exportar Dashboard a PDF
-   - Reporte contable de cierre de caja en PDF
-   - Exportar historial de ventas a Excel/PDF
-   - Tickets personalizables para impresoras térmicas
-
-### 3. **Gestión de Impuestos (Fiscal)**
-   - Agregar campos de `tax_rate` en Settings
-   - Modificar ventas para desglosar: `subtotal`, `tax_amount`, `total`
-   - Mostrar desglose de impuestos en tickets
-
-### 4. **Módulo de Auditoría Visual (Admin)**
-   - Crear página `/audit-logs` (Solo Admin)
-   - Mostrar tabla: Usuario, Acción, Entidad, Fecha
-   - Filtros por usuario y rango de fechas
-
-### 5. **Respaldo de Seguridad (Backup)**
-   - Botón en Ajustes para "Descargar Copia de Seguridad"
-   - Botón para "Restaurar Copia" (importar .sqlite3)
-   - Respaldo automático al iniciar el día o al cerrar caja
-
-### 6. **Frontend (UX)**
-   - Implementar validación Zod en todos los formularios
-   - Mejorar estados de carga y feedback visual
-   - Optimizar diseño responsive para tablets
-   - Notificaciones push para alertas de stock
-
-### 7. **Backend (Performance)**
-   - Implementar caché para métricas de dashboard
-   - Agregar pagination en listas grandes
-   - Optimizar consultas con Prisma (select explícito ya implementado)
-   - Soporte para múltiples cajas simultáneas
+La sustitución de Electron por Tauri está **solo evaluada** en ese documento: se recomienda investigar primero un backend Rust y comparar la alternativa de un sidecar Node. No se ha iniciado una migración ni se ha creado un esqueleto Tauri. Tampoco hay actualmente un workflow de CI en el repositorio.
 
 ---
 
 ## 📊 Fase Actual del Proyecto
 
-**Fase:** MVP Completo + Maduración (Beta Funcional)
-
-El proyecto ha superado la fase de "Prototipo" y se encuentra en **Desarrollo Avanzado**. Está listo para ser usado en un entorno real de bajo/moderado tráfico (mono-usuario), pero le faltan módulos administrativos clave para considerarse un sistema empresarial completo.
+El repositorio contiene módulos de ventas, inventario, clientes, caja, compras, proveedores, descuentos, usuarios, reportes y respaldos. La presencia de estas funciones no constituye una certificación de preparación para producción; revisar el backlog y probar con una copia aislada de la base antes de actualizar datos existentes.
 
 | Área | Estado |
 |------|--------|
@@ -391,8 +289,8 @@ El proyecto ha superado la fase de "Prototipo" y se encuentra en **Desarrollo Av
 | **UI/UX** | ✅ Moderna (MUI, Framer Motion, Skeletons) |
 | **Seguridad** | ✅ Roles (Admin/Vendedor), Auditoría, Rate Limiting, Validación de contraseñas |
 | **Ventas** | ✅ Funcional (POS, Historial, Caja) |
-| **Inventario** | ⚠️ Básico (Falta gestión de proveedores) |
-| **Reportes** | ⚠️ En progreso (Falta exportación PDF) |
+| **Inventario** | ✅ Productos, categorías, stock, movimientos, proveedores y compras |
+| **Reportes y respaldos** | ✅ Exportaciones PDF/Excel y respaldos locales |
 
 ---
 
@@ -400,21 +298,21 @@ El proyecto ha superado la fase de "Prototipo" y se encuentra en **Desarrollo Av
 
 ### Autenticación y Control de Acceso
 - **Hash de contraseñas:** bcryptjs con salt rounds=10.
-- **Rate Limiting:** Bloqueo de login tras 5 intentos fallidos por usuario durante 15 minutos (en memoria).
+- **Rate Limiting:** Login: hasta 5 intentos antes de un bloqueo de 15 minutos; recuperación: hasta 5 solicitudes por identificador durante 1 minuto. Ambos límites viven en memoria.
+- **Recuperación:** muestra una indicación genérica en lugar de la pregunta guardada para no revelar si una cuenta existe o está configurada.
 - **Política de contraseñas:** Mínimo 8 caracteres, mayúscula, minúscula, número y carácter especial.
 - **Roles:** ADMIN y VENDEDOR. Los handlers IPC verifican el rol antes de ejecutar operaciones sensibles.
 
 ### Validación de Datos
-- **Zod schemas:** Toda entrada del renderer se valida contra esquemas tipados antes de procesarse.
-- **Path traversal:** Las operaciones de archivo (backups) validan que las rutas estén dentro del directorio permitido mediante `isPathWithin()`.
+- **Zod schemas:** Se aplican en los límites y flujos que los definen; no se debe asumir que todos los argumentos IPC tienen validación de esquema.
+- **Path traversal:** Las operaciones de restauración/eliminación de respaldos restringen rutas al directorio permitido.
 
 ### Protección de Stock
 - **3 capas de defensa:** Validación en servicio (`ProductService.removeStock`), condición atómica en repositorio (`PrismaProductRepository.updateStock` con `stock >= quantity`), y verificación post-actualización.
 
 ### Prácticas de Desarrollo Seguro
-- **eslint-plugin-security:** Reglas de seguridad automáticas en CI.
-- **Dependencias:** Auditoría regular con `pnpm audit`.
-- **Secreto en entorno:** `DATABASE_URL` y credenciales solo en `.env` (excluido del repositorio via `.gitignore`).
+- **ESLint:** Está configurado para ejecución local; el repositorio no tiene un workflow CI configurado.
+- **Base de datos:** SQLite local; configura `DATABASE_URL` y confirma que la aplicación y los respaldos apunten a la misma base antes de trabajar con datos existentes.
 
 ---
 

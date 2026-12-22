@@ -7,6 +7,7 @@ export interface IUserRepository {
   findByIdWithPassword(id: number): Promise<UserWithPassword | null>;
   findByUsername(username: string): Promise<UserWithPassword | null>;
   create(data: CreateUserDTO): Promise<User>;
+  createInitial(data: CreateUserDTO): Promise<User | null>;
   update(id: number, data: UpdateUserDTO): Promise<User>;
   updateByUsername(username: string, data: UpdateUserDTO): Promise<User>;
   delete(id: number): Promise<void>;

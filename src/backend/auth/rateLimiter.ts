@@ -6,6 +6,11 @@ interface AttemptRecord {
   firstAttempt: number;
 }
 
+export interface RateLimitPolicy {
+  maxAttempts?: number;
+  lockoutMs?: number;
+}
+
 const store = new Map<string, AttemptRecord>();
 
 export interface RateLimitResult {
@@ -24,17 +29,19 @@ function getRecord(key: string): AttemptRecord {
   return record;
 }
 
-export function checkRateLimit(key: string): RateLimitResult {
+export function checkRateLimit(key: string, policy: RateLimitPolicy = {}): RateLimitResult {
+  const maxAttempts = policy.maxAttempts ?? MAX_ATTEMPTS;
+  const lockoutMs = policy.lockoutMs ?? LOCKOUT_MS;
   const record = getRecord(key);
   const elapsed = Date.now() - record.firstAttempt;
 
-  if (record.count >= MAX_ATTEMPTS) {
-    if (elapsed < LOCKOUT_MS) {
+  if (record.count >= maxAttempts) {
+    if (elapsed < lockoutMs) {
       return {
         allowed: false,
         remainingAttempts: 0,
         locked: true,
-        lockoutRemainingMs: LOCKOUT_MS - elapsed,
+        lockoutRemainingMs: lockoutMs - elapsed,
       };
     }
     record.count = 0;
@@ -43,18 +50,22 @@ export function checkRateLimit(key: string): RateLimitResult {
 
   return {
     allowed: true,
-    remainingAttempts: MAX_ATTEMPTS - record.count,
+    remainingAttempts: maxAttempts - record.count,
     locked: false,
     lockoutRemainingMs: 0,
   };
 }
 
-export function recordFailure(key: string): void {
+export function recordAttempt(key: string): void {
   const record = getRecord(key);
   record.count += 1;
   if (record.count === 1) {
     record.firstAttempt = Date.now();
   }
+}
+
+export function recordFailure(key: string): void {
+  recordAttempt(key);
 }
 
 export function resetRateLimit(key: string): void {

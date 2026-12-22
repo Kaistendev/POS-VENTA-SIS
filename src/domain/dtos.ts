@@ -178,6 +178,7 @@ export interface CreateDiscountDTO {
   category_id?: number | null;
   product_ids?: number[];
   min_purchase_amount?: number | null;
+  expires_at?: Date | null;
 }
 
 export interface UpdateDiscountDTO {
@@ -189,6 +190,7 @@ export interface UpdateDiscountDTO {
   category_id?: number | null;
   product_ids?: number[];
   min_purchase_amount?: number | null;
+  expires_at?: Date | null;
 }
 
 // ─── Report DTOs ───

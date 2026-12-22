@@ -3,11 +3,19 @@ import crypto from 'node:crypto';
 import { IUserRepository } from '../../domain/ports/IUserRepository.js';
 import { User } from '../../domain/models.js';
 import { CreateUserDTO } from '../../domain/dtos.js';
-import { checkRateLimit, recordFailure, resetRateLimit } from '../auth/rateLimiter.js';
+import { checkRateLimit, recordAttempt, recordFailure, resetRateLimit } from '../auth/rateLimiter.js';
 import { validatePassword } from '../../shared/validation.js';
 import { logger } from '../../shared/logger.js';
 
 const recoveryTokens = new Map<string, { username: string; expiresAt: number }>();
+const RECOVERY_PROMPT = 'Ingresa la respuesta de seguridad que configuraste para tu cuenta.';
+const RECOVERY_FAILURE = 'No se pudo verificar la respuesta';
+const RECOVERY_LOCKED = 'No se pudo continuar con la recuperación';
+const RECOVERY_RATE_LIMIT = { maxAttempts: 5, lockoutMs: 60 * 1000 } as const;
+const dummySecurityAnswerHash = bcrypt.hash(crypto.randomUUID(), 10);
+type RegistrationInput = Omit<CreateUserDTO, 'password_hash'> & { password: string; security_answer?: string };
+
+const getRecoveryRateLimitKey = (username: unknown) => `recovery:${typeof username === 'string' ? username.trim().toLowerCase() : ''}`;
 
 export interface LoginResult {
   success: boolean;
@@ -22,30 +30,31 @@ export class AuthService {
   constructor(private userRepo: IUserRepository) {}
 
   async getSecurityQuestion(username: string): Promise<{ success: boolean; question?: string; error?: string }> {
-    try {
-      const user = await this.userRepo.findByUsername(username);
-      if (!user || !user.security_question) {
-        return { success: false, error: 'Usuario no encontrado o no tiene pregunta de seguridad configurada' };
-      }
-      return { success: true, question: user.security_question };
-    } catch (error: any) {
-      logger.error({ err: error }, 'Get security question error');
-      return { success: false, error: 'Error interno del servidor' };
+    const rateLimitKey = getRecoveryRateLimitKey(username);
+    if (!checkRateLimit(rateLimitKey, RECOVERY_RATE_LIMIT).allowed) {
+      return { success: false, error: RECOVERY_LOCKED };
     }
+    recordAttempt(rateLimitKey);
+    return { success: true, question: RECOVERY_PROMPT };
   }
 
   async verifySecurityAnswer(username: string, answer: string): Promise<{ success: boolean; token?: string; error?: string }> {
+    const rateLimitKey = getRecoveryRateLimitKey(username);
+    if (!checkRateLimit(rateLimitKey, RECOVERY_RATE_LIMIT).allowed) {
+      return { success: false, error: RECOVERY_FAILURE };
+    }
+    recordAttempt(rateLimitKey);
+
     try {
-      const user = await this.userRepo.findByUsername(username);
-      if (!user || !user.security_answer_hash) {
-        return { success: false, error: 'Usuario no encontrado o no tiene pregunta de seguridad configurada' };
+      const lookupUsername = typeof username === 'string' ? username : '';
+      const user = await this.userRepo.findByUsername(lookupUsername);
+      const answerHash = user?.security_answer_hash ?? await dummySecurityAnswerHash;
+      const isMatch = await bcrypt.compare(String(answer ?? '').toLowerCase().trim(), answerHash);
+      if (!user?.security_answer_hash || !isMatch) {
+        return { success: false, error: RECOVERY_FAILURE };
       }
 
-      const isMatch = await bcrypt.compare(answer.toLowerCase().trim(), user.security_answer_hash);
-      if (!isMatch) {
-        return { success: false, error: 'Respuesta incorrecta' };
-      }
-
+      resetRateLimit(rateLimitKey);
       const token = crypto.randomUUID();
       recoveryTokens.set(token, { username, expiresAt: Date.now() + 10 * 60 * 1000 });
 
@@ -143,7 +152,55 @@ export class AuthService {
     }
   }
 
-  async register(userData: CreateUserDTO & { password: string; security_question?: string; security_answer?: string }) {
+  async registerInitialAdmin(userData: RegistrationInput) {
+    try {
+      const pwCheck = validatePassword(userData.password);
+      if (!pwCheck.valid) return { success: false, error: pwCheck.error };
+
+      const user = await this.userRepo.createInitial(await this.prepareUserData(userData));
+      if (!user) return { success: false, error: 'La configuración inicial ya fue completada' };
+
+      return this.registrationSuccess(user);
+    } catch (error: any) {
+      logger.error({ err: error }, 'Initial admin registration error');
+      if (error.code === 'P2002') return { success: false, error: 'El nombre de usuario ya está en uso' };
+      return { success: false, error: 'Error interno del servidor' };
+    }
+  }
+
+  private async prepareUserData(userData: RegistrationInput): Promise<CreateUserDTO> {
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(userData.password, salt);
+
+    let security_answer_hash: string | undefined;
+    if (userData.security_question && userData.security_answer) {
+      const answerSalt = await bcrypt.genSalt(10);
+      security_answer_hash = await bcrypt.hash(userData.security_answer.toLowerCase().trim(), answerSalt);
+    }
+
+    return {
+      username: userData.username,
+      password_hash: hashedPassword,
+      role: userData.role,
+      security_question: userData.security_question || null,
+      security_answer_hash: security_answer_hash || null,
+    };
+  }
+
+  private registrationSuccess(user: User) {
+    return {
+      success: true,
+      user: {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        created_at: user.created_at,
+        updated_at: user.updated_at,
+      },
+    };
+  }
+
+  async register(userData: RegistrationInput) {
     try {
       const exists = await this.userRepo.exists(userData.username);
       if (exists) return { success: false, error: `El usuario '${userData.username}' ya existe` };
@@ -153,33 +210,8 @@ export class AuthService {
         return { success: false, error: pwCheck.error };
       }
 
-      const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash(userData.password, salt);
-
-      let security_answer_hash: string | undefined;
-      if (userData.security_question && userData.security_answer) {
-        const answerSalt = await bcrypt.genSalt(10);
-        security_answer_hash = await bcrypt.hash(userData.security_answer.toLowerCase().trim(), answerSalt);
-      }
-
-      const user = await this.userRepo.create({
-        username: userData.username,
-        password_hash: hashedPassword,
-        role: userData.role,
-        security_question: userData.security_question || null,
-        security_answer_hash: security_answer_hash || null,
-      });
-
-      return {
-        success: true,
-        user: {
-          id: user.id,
-          username: user.username,
-          role: user.role,
-          created_at: user.created_at,
-          updated_at: user.updated_at,
-        },
-      };
+      const user = await this.userRepo.create(await this.prepareUserData(userData));
+      return this.registrationSuccess(user);
     } catch (error: any) {
       logger.error({ err: error }, 'Register error');
       if (error.code === 'P2002') return { success: false, error: 'El nombre de usuario ya está en uso' };

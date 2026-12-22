@@ -5,19 +5,19 @@ import fs from "fs";
 import pino from "pino";
 import { PrismaClient } from "@prisma/client";
 import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
+import { ZodError, z } from "zod";
 import { pipeline } from "stream";
 import { promisify } from "util";
 import { createGunzip, createGzip } from "zlib";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import ExcelJS from "exceljs";
-import { ZodError, z } from "zod";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import fs$1, { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path$1, { join } from "node:path";
 import { fileURLToPath } from "url";
-import fs$1 from "node:fs/promises";
+import fs$2 from "node:fs/promises";
 //#region \0rolldown/runtime.js
 var __defProp = Object.defineProperty;
 var __exportAll = (all, no_symbols) => {
@@ -90,6 +90,181 @@ var BusinessRuleError = class extends DomainError {
 	}
 };
 //#endregion
+//#region src/domain/value-objects/Money.ts
+var decimalRatio = (value) => {
+	if (!Number.isFinite(value)) throw new ValidationError("Money amount must be a finite number");
+	const formatted = value.toString().toLowerCase();
+	const exponentIndex = formatted.indexOf("e");
+	const mantissa = exponentIndex === -1 ? formatted : formatted.slice(0, exponentIndex);
+	const exponent = exponentIndex === -1 ? 0 : Number(formatted.slice(exponentIndex + 1));
+	const negative = mantissa.startsWith("-");
+	const unsignedMantissa = negative ? mantissa.slice(1) : mantissa;
+	const decimalIndex = unsignedMantissa.indexOf(".");
+	const whole = decimalIndex === -1 ? unsignedMantissa : unsignedMantissa.slice(0, decimalIndex);
+	const fraction = decimalIndex === -1 ? "" : unsignedMantissa.slice(decimalIndex + 1);
+	const digits = `${whole}${fraction}`;
+	if (!digits || !Number.isInteger(exponent) || [...digits].some((digit) => digit < "0" || digit > "9")) throw new ValidationError("Money amount must be a finite number");
+	let numerator = BigInt(digits) * (negative ? -1n : 1n);
+	const scale = fraction.length - exponent;
+	let denominator = 1n;
+	if (scale > 0) denominator = 10n ** BigInt(scale);
+	else if (scale < 0) numerator *= 10n ** BigInt(-scale);
+	return {
+		numerator,
+		denominator
+	};
+};
+var roundHalfUp = (numerator, denominator) => {
+	if (denominator <= 0n) throw new ValidationError("Ratio denominator must be positive");
+	if (numerator < 0n) return -roundHalfUp(-numerator, denominator);
+	return (numerator + denominator / 2n) / denominator;
+};
+var Money = class Money {
+	_cents;
+	constructor(cents) {
+		this._cents = cents;
+	}
+	static create(amount) {
+		if (amount < 0) throw new ValidationError("Money amount cannot be negative");
+		return Money.fromSignedAmount(amount);
+	}
+	static fromSignedAmount(amount) {
+		const ratio = decimalRatio(amount);
+		return new Money(roundHalfUp(ratio.numerator * 100n, ratio.denominator));
+	}
+	static zero() {
+		return new Money(0n);
+	}
+	static fromCents(cents) {
+		const integerCents = Money.toIntegerCents(cents);
+		if (integerCents < 0n) throw new ValidationError("Cents cannot be negative");
+		return new Money(integerCents);
+	}
+	static fromSignedCents(cents) {
+		return new Money(Money.toIntegerCents(cents));
+	}
+	static ratioFromNumber(value) {
+		return decimalRatio(value);
+	}
+	static toIntegerCents(cents) {
+		if (typeof cents === "bigint") return cents;
+		if (!Number.isSafeInteger(cents)) throw new ValidationError("Cents must be a safe integer");
+		return BigInt(cents);
+	}
+	get value() {
+		return this.toNumber();
+	}
+	get cents() {
+		return this._cents;
+	}
+	add(other) {
+		return new Money(this._cents + other._cents);
+	}
+	subtract(other) {
+		if (other._cents > this._cents) throw new ValidationError("Cannot subtract a larger amount");
+		return new Money(this._cents - other._cents);
+	}
+	multiply(factor) {
+		const ratio = decimalRatio(factor);
+		if (ratio.numerator < 0n) throw new ValidationError("Multiplication factor cannot be negative");
+		return this.multiplyRatio(ratio.numerator, ratio.denominator);
+	}
+	multiplyRatio(numerator, denominator) {
+		if (numerator < 0n) throw new ValidationError("Multiplication factor cannot be negative");
+		return new Money(roundHalfUp(this._cents * numerator, denominator));
+	}
+	subtractSigned(other) {
+		return new Money(this._cents - other._cents);
+	}
+	equals(other) {
+		return this._cents === other._cents;
+	}
+	isGreaterThan(other) {
+		return this._cents > other._cents;
+	}
+	isLessThan(other) {
+		return this._cents < other._cents;
+	}
+	toString() {
+		const sign = this._cents < 0n ? "-" : "";
+		const absoluteCents = this._cents < 0n ? -this._cents : this._cents;
+		return `${sign}${absoluteCents / 100n}.${(absoluteCents % 100n).toString().padStart(2, "0")}`;
+	}
+	toNumber() {
+		if (this._cents > BigInt(Number.MAX_SAFE_INTEGER) || this._cents < BigInt(Number.MIN_SAFE_INTEGER)) throw new ValidationError("Money amount exceeds the safe number range");
+		return Number(this._cents) / 100;
+	}
+};
+//#endregion
+//#region src/shared/moneyCodec.ts
+var DISCOUNT_PERCENT_SCALE = 1000000n;
+function toMinorUnits(amount) {
+	const minorUnits = Money.fromSignedAmount(amount).cents;
+	if (minorUnits > BigInt(Number.MAX_SAFE_INTEGER) || minorUnits < BigInt(Number.MIN_SAFE_INTEGER)) throw new RangeError("El importe excede el rango seguro de unidades menores.");
+	return minorUnits;
+}
+function fromMinorUnits(amount) {
+	return Money.fromSignedCents(amount).toNumber();
+}
+function toScaledPercent(value) {
+	if (!Number.isFinite(value) || value < 0) throw new Error("El porcentaje debe ser finito y no negativo.");
+	const { numerator, denominator } = Money.ratioFromNumber(value);
+	const scaledValue = (numerator * DISCOUNT_PERCENT_SCALE + denominator / 2n) / denominator;
+	if (scaledValue > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError("El porcentaje excede el rango seguro de almacenamiento.");
+	return scaledValue;
+}
+function fromScaledPercent(value) {
+	const scaledValue = typeof value === "bigint" ? value : BigInt(value);
+	if (scaledValue < 0n || scaledValue > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("El porcentaje almacenado está fuera del rango seguro.");
+	return Number(scaledValue) / Number(DISCOUNT_PERCENT_SCALE);
+}
+//#endregion
+//#region src/infrastructure/persistence/moneyMappers.ts
+var monetaryFields = /* @__PURE__ */ new Set([
+	"price_purchase",
+	"price_sale",
+	"opening_amount",
+	"total_sales",
+	"closing_amount",
+	"difference",
+	"total",
+	"subtotal",
+	"tax_amount",
+	"discount_total",
+	"unit_price",
+	"purchase_price",
+	"discount_value",
+	"discount_amount",
+	"final_unit_price",
+	"total_amount",
+	"unit_cost",
+	"min_purchase_amount",
+	"value"
+]);
+var isPercentageValue = (key, parent) => key === "value" && parent.type === "PERCENTAGE" || key === "discount_value" && parent.discount_type === "PERCENTAGE";
+function fromPrismaMoney(value) {
+	if (Array.isArray(value)) return value.map((entry) => fromPrismaMoney(entry));
+	if (value === null || typeof value !== "object" || value instanceof Date) return value;
+	const record = value;
+	const mapped = {};
+	for (const [key, current] of Object.entries(record)) if (typeof current === "bigint") if (isPercentageValue(key, record)) mapped[key] = fromScaledPercent(current);
+	else if (monetaryFields.has(key)) mapped[key] = fromMinorUnits(current);
+	else mapped[key] = current;
+	else mapped[key] = fromPrismaMoney(current);
+	return mapped;
+}
+function toPrismaMoney(value) {
+	if (Array.isArray(value)) return value.map((entry) => toPrismaMoney(entry));
+	if (value === null || typeof value !== "object" || value instanceof Date) return value;
+	const record = value;
+	const mapped = {};
+	for (const [key, current] of Object.entries(record)) if (typeof current === "number") if (isPercentageValue(key, record)) mapped[key] = toScaledPercent(current);
+	else if (monetaryFields.has(key)) mapped[key] = toMinorUnits(current);
+	else mapped[key] = current;
+	else mapped[key] = toPrismaMoney(current);
+	return mapped;
+}
+//#endregion
 //#region src/infrastructure/persistence/PrismaProductRepository.ts
 var PrismaProductRepository = class {
 	prisma;
@@ -113,7 +288,7 @@ var PrismaProductRepository = class {
 			} }
 		];
 		if (categoryId) where.category_id = categoryId;
-		return this.prisma.product.findMany({
+		return fromPrismaMoney(await this.prisma.product.findMany({
 			where,
 			select: {
 				id: true,
@@ -138,53 +313,53 @@ var PrismaProductRepository = class {
 				} }
 			},
 			orderBy: { created_at: "desc" }
-		});
+		}));
 	}
 	async findById(id) {
-		return await this.prisma.product.findUnique({
+		return fromPrismaMoney(await this.prisma.product.findUnique({
 			where: { id },
 			include: {
 				category: true,
 				supplier: true
 			}
-		});
+		}));
 	}
 	async findByIds(ids) {
-		return this.prisma.product.findMany({ where: { id: { in: ids } } });
+		return fromPrismaMoney(await this.prisma.product.findMany({ where: { id: { in: ids } } }));
 	}
 	async findBySku(sku) {
-		return this.prisma.product.findUnique({ where: { sku } });
+		return fromPrismaMoney(await this.prisma.product.findUnique({ where: { sku } }));
 	}
 	async findLowStock() {
-		return this.prisma.product.findMany({
+		return fromPrismaMoney(await this.prisma.product.findMany({
 			where: { stock: { lte: this.prisma.product.fields.min_stock } },
 			include: { category: true },
 			orderBy: { stock: "asc" }
-		});
+		}));
 	}
 	async create(data) {
 		const initialStock = data.stock || 0;
-		return this.prisma.product.create({ data: {
+		return fromPrismaMoney(await this.prisma.product.create({ data: {
 			sku: data.sku,
 			name: data.name,
-			price_sale: data.price_sale,
-			price_purchase: data.price_purchase,
+			price_sale: toMinorUnits(data.price_sale),
+			price_purchase: toMinorUnits(data.price_purchase),
 			description: data.description,
 			category_id: data.category_id,
 			supplier_id: data.supplier_id,
 			min_stock: data.min_stock,
 			stock: initialStock
-		} });
+		} }));
 	}
 	async update(id, data) {
-		return this.prisma.product.update({
+		return fromPrismaMoney(await this.prisma.product.update({
 			where: { id },
-			data,
+			data: toPrismaMoney(data),
 			include: {
 				category: true,
 				supplier: true
 			}
-		});
+		}));
 	}
 	async delete(id) {
 		await this.prisma.product.delete({ where: { id } });
@@ -321,7 +496,7 @@ var PrismaSaleRepository = class {
 		Object.assign(where, buildDateFilter("created_at", filter?.startDate, filter?.endDate));
 		if (filter?.clientId) where.client_id = filter.clientId;
 		if (filter?.cashRegisterId) where.cash_register_id = filter.cashRegisterId;
-		return this.prisma.sale.findMany({
+		return fromPrismaMoney(await this.prisma.sale.findMany({
 			where,
 			select: {
 				id: true,
@@ -346,24 +521,24 @@ var PrismaSaleRepository = class {
 				_count: { select: { items: true } }
 			},
 			orderBy: { created_at: "desc" }
-		});
+		}));
 	}
 	async findById(id) {
-		return await this.prisma.sale.findUnique({
+		return fromPrismaMoney(await this.prisma.sale.findUnique({
 			where: { id },
 			include: {
 				items: { include: { product: true } },
 				client: true,
 				cash_register: true
 			}
-		});
+		}));
 	}
 	async findToday() {
 		const startOfDay = /* @__PURE__ */ new Date();
 		startOfDay.setHours(0, 0, 0, 0);
 		const endOfDay = /* @__PURE__ */ new Date();
 		endOfDay.setHours(23, 59, 59, 999);
-		return this.prisma.sale.findMany({
+		return fromPrismaMoney(await this.prisma.sale.findMany({
 			where: { created_at: {
 				gte: startOfDay,
 				lte: endOfDay
@@ -373,13 +548,13 @@ var PrismaSaleRepository = class {
 				cash_register: true
 			},
 			orderBy: { created_at: "desc" }
-		});
+		}));
 	}
 	async findLast() {
-		return await this.prisma.sale.findFirst({
+		return fromPrismaMoney(await this.prisma.sale.findFirst({
 			orderBy: { created_at: "desc" },
 			include: { items: true }
-		});
+		}));
 	}
 	async getStats(startDate, endDate) {
 		const where = {};
@@ -390,10 +565,11 @@ var PrismaSaleRepository = class {
 			_sum: { total: true },
 			_avg: { total: true }
 		});
+		const totalRevenue = stats._sum.total ?? 0n;
 		return {
 			totalSales: stats._count.id,
-			totalRevenue: stats._sum.total || 0,
-			averageSale: stats._avg.total || 0
+			totalRevenue: fromMinorUnits(totalRevenue),
+			averageSale: stats._count.id > 0 ? Money.fromSignedCents(totalRevenue).multiply(1 / stats._count.id).toNumber() : 0
 		};
 	}
 	async registerSale(input) {
@@ -401,25 +577,25 @@ var PrismaSaleRepository = class {
 			const sale = await tx.sale.create({ data: {
 				cash_register_id: input.cash_register_id,
 				client_id: input.client_id,
-				subtotal: input.subtotal,
-				tax_amount: input.tax_amount,
-				total: input.total,
-				discount_total: input.discount_total || 0,
+				subtotal: toMinorUnits(input.subtotal),
+				tax_amount: toMinorUnits(input.tax_amount),
+				total: toMinorUnits(input.total),
+				discount_total: toMinorUnits(input.discount_total || 0),
 				payment_method: input.payment_method,
 				exchange_rate: input.exchange_rate || 0
 			} });
 			for (const item of input.items) {
+				const persistedItem = toPrismaMoney(item);
 				await tx.saleItem.create({ data: {
 					sale_id: sale.id,
 					product_id: item.product_id,
 					quantity: item.quantity,
-					unit_price: item.unit_price,
-					purchase_price: item.purchase_price,
+					...persistedItem,
 					discount_name: item.discount_name ?? null,
 					discount_type: item.discount_type ?? null,
-					discount_value: item.discount_value ?? null,
-					discount_amount: item.discount_amount ?? 0,
-					final_unit_price: item.final_unit_price ?? null
+					discount_value: persistedItem.discount_value ?? null,
+					discount_amount: persistedItem.discount_amount ?? 0n,
+					final_unit_price: persistedItem.final_unit_price ?? null
 				} });
 				if ((await tx.product.updateMany({
 					where: {
@@ -437,7 +613,7 @@ var PrismaSaleRepository = class {
 			}
 			await tx.cashRegister.update({
 				where: { id: input.cash_register_id },
-				data: { total_sales: { increment: input.total } }
+				data: { total_sales: { increment: toMinorUnits(input.total) } }
 			});
 			return sale.id;
 		});
@@ -477,42 +653,42 @@ var PrismaCashRegisterRepository = class {
 		this.prisma = prisma;
 	}
 	async findOpen() {
-		return this.prisma.cashRegister.findFirst({
+		return fromPrismaMoney(await this.prisma.cashRegister.findFirst({
 			where: { closed_at: null },
 			orderBy: { opened_at: "desc" }
-		});
+		}));
 	}
 	async findById(id) {
-		return await this.prisma.cashRegister.findUnique({
+		return fromPrismaMoney(await this.prisma.cashRegister.findUnique({
 			where: { id },
 			include: { sales: { include: {
 				client: true,
 				items: { include: { product: true } }
 			} } }
-		});
+		}));
 	}
 	async findAll(startDate, endDate) {
 		const where = {};
 		Object.assign(where, buildDateFilter("opened_at", startDate, endDate));
-		return this.prisma.cashRegister.findMany({
+		return fromPrismaMoney(await this.prisma.cashRegister.findMany({
 			where,
 			include: { _count: { select: { sales: true } } },
 			orderBy: { opened_at: "desc" }
-		});
+		}));
 	}
 	async create(openingAmount) {
 		return this.prisma.cashRegister.create({ data: {
-			opening_amount: Number(openingAmount),
-			total_sales: 0
-		} });
+			opening_amount: toMinorUnits(openingAmount),
+			total_sales: 0n
+		} }).then((register) => fromPrismaMoney(register));
 	}
 	async close(id, closingAmount, difference, status) {
 		await this.prisma.cashRegister.update({
 			where: { id },
 			data: {
 				closed_at: /* @__PURE__ */ new Date(),
-				closing_amount: closingAmount,
-				difference,
+				closing_amount: toMinorUnits(closingAmount),
+				difference: toMinorUnits(difference),
 				status
 			}
 		});
@@ -520,7 +696,7 @@ var PrismaCashRegisterRepository = class {
 	async updateTotalSales(id, delta) {
 		await this.prisma.cashRegister.update({
 			where: { id },
-			data: { total_sales: { increment: delta } }
+			data: { total_sales: { increment: toMinorUnits(delta) } }
 		});
 	}
 	async getSalesCount(id, since) {
@@ -558,12 +734,13 @@ var PrismaCashRegisterRepository = class {
 			_count: { id: true },
 			_sum: { total: true }
 		});
+		const totalRevenue = salesStats._sum.total ?? 0n;
 		return {
-			register,
+			register: fromPrismaMoney(register),
 			totalSales: salesStats._count.id,
-			totalRevenue: salesStats._sum.total || 0,
-			averageSale: salesStats._avg.total || 0,
-			salesByPayment
+			totalRevenue: fromMinorUnits(totalRevenue),
+			averageSale: salesStats._count.id > 0 ? Money.fromSignedCents(totalRevenue).multiply(1 / salesStats._count.id).toNumber() : 0,
+			salesByPayment: fromPrismaMoney(salesByPayment)
 		};
 	}
 };
@@ -649,7 +826,7 @@ var PrismaPurchaseRepository = class {
 		const where = {};
 		if (supplierId) where.supplier_id = supplierId;
 		if (status) where.status = status;
-		return this.prisma.purchase.findMany({
+		return fromPrismaMoney(await this.prisma.purchase.findMany({
 			where,
 			include: {
 				supplier: { select: {
@@ -664,20 +841,20 @@ var PrismaPurchaseRepository = class {
 				} } } }
 			},
 			orderBy: { created_at: "desc" }
-		});
+		}));
 	}
 	async findById(id) {
-		return await this.prisma.purchase.findUnique({
+		return fromPrismaMoney(await this.prisma.purchase.findUnique({
 			where: { id },
 			include: {
 				supplier: true,
 				items: { include: { product: true } }
 			}
-		});
+		}));
 	}
 	async create(data) {
-		const totalAmount = data.items.reduce((sum, item) => sum + item.quantity * item.unit_cost, 0);
-		return this.prisma.purchase.create({
+		const totalAmount = data.items.reduce((sum, item) => sum + toMinorUnits(item.unit_cost) * BigInt(item.quantity), 0n);
+		return fromPrismaMoney(await this.prisma.purchase.create({
 			data: {
 				supplier_id: data.supplier_id,
 				total_amount: totalAmount,
@@ -686,14 +863,14 @@ var PrismaPurchaseRepository = class {
 				items: { create: data.items.map((item) => ({
 					product_id: item.product_id,
 					quantity: item.quantity,
-					unit_cost: item.unit_cost
+					unit_cost: toMinorUnits(item.unit_cost)
 				})) }
 			},
 			include: {
 				supplier: true,
 				items: { include: { product: true } }
 			}
-		});
+		}));
 	}
 	async receive(purchaseId) {
 		const purchase = await this.prisma.purchase.findUnique({
@@ -743,6 +920,131 @@ var PrismaPurchaseRepository = class {
 	}
 };
 //#endregion
+//#region src/shared/schemas.ts
+var productSchema = z.object({
+	sku: z.string().min(1, "El SKU es obligatorio."),
+	name: z.string().min(1, "El nombre es obligatorio."),
+	description: z.string().optional(),
+	category_id: z.coerce.number().int().positive().optional().nullable(),
+	supplier_id: z.coerce.number().int().positive().optional().nullable(),
+	price_purchase: z.coerce.number().min(0, "El precio de compra no puede ser negativo."),
+	price_sale: z.coerce.number().min(0, "El precio de venta no puede ser negativo."),
+	stock: z.coerce.number().int().optional(),
+	min_stock: z.coerce.number().int().min(0).optional().default(10)
+});
+var saleItemSchema = z.object({
+	product_id: z.coerce.number().int().positive("El ID del producto es obligatorio."),
+	quantity: z.coerce.number().int().positive("La cantidad debe ser mayor a 0."),
+	unit_price: z.coerce.number().finite().min(0, "El precio unitario no puede ser negativo."),
+	discount_id: z.coerce.number().int().positive().optional()
+});
+var saleSchema = z.object({
+	cash_register_id: z.coerce.number().int().positive("El ID de la caja es obligatorio."),
+	client_id: z.coerce.number().int().positive().optional(),
+	client_dni: z.string().optional().nullable(),
+	client_name: z.string().optional().nullable(),
+	payment_method: z.enum(["CASH", "CARD"]).default("CASH"),
+	subtotal: z.coerce.number().finite().min(0).optional(),
+	discount_total: z.coerce.number().finite().min(0).optional(),
+	tax_amount: z.coerce.number().finite().min(0).optional(),
+	total: z.coerce.number().finite().min(0).optional(),
+	exchange_rate: z.coerce.number().finite().min(0).optional(),
+	items: z.array(saleItemSchema).min(1, "La venta debe tener al menos un producto.")
+});
+var taxSettingsSchema = z.object({
+	taxRate: z.number().finite().min(0).max(1),
+	taxType: z.enum([
+		"none",
+		"iva",
+		"igv"
+	]),
+	taxIncluded: z.boolean()
+});
+z.object({ opening_amount: z.coerce.number().min(0, "El monto de apertura no puede ser negativo.") });
+z.object({
+	register_id: z.coerce.number().int().positive("El ID de la caja es obligatorio."),
+	closing_amount: z.coerce.number().min(0, "El monto de cierre no puede ser negativo.")
+});
+var clientSchema = z.object({
+	dni: z.string().min(1, "El DNI/Documento es obligatorio."),
+	name: z.string().min(1, "El nombre es obligatorio."),
+	phone: z.string().optional().nullable(),
+	code: z.string().min(1, "El código de cliente es obligatorio."),
+	tax_id: z.string().optional().nullable()
+});
+var categorySchema = z.object({ name: z.string().min(1, "El nombre de la categoría es obligatorio.").max(255) });
+z.object({
+	product_id: z.coerce.number().int().positive("El ID del producto es obligatorio."),
+	type: z.enum(["ENTRADA", "SALIDA"], { errorMap: () => ({ message: "El tipo debe ser ENTRADA o SALIDA." }) }),
+	quantity: z.coerce.number().int().positive("La cantidad debe ser mayor a 0.")
+});
+var supplierSchema = z.object({
+	name: z.string().min(1, "El nombre del proveedor es obligatorio."),
+	ruc: z.string().optional().nullable(),
+	phone: z.string().optional().nullable(),
+	email: z.string().email("Email inválido").optional().nullable().or(z.literal("")),
+	address: z.string().optional().nullable()
+});
+z.object({
+	name: z.string().min(1, "El nombre del proveedor es obligatorio.").optional(),
+	ruc: z.string().optional().nullable(),
+	phone: z.string().optional().nullable(),
+	email: z.string().email("Email inválido").optional().nullable().or(z.literal("")),
+	address: z.string().optional().nullable()
+});
+var purchaseItemSchema = z.object({
+	product_id: z.coerce.number().int().positive("El ID del producto es obligatorio."),
+	quantity: z.coerce.number().int().positive("La cantidad debe ser mayor a 0."),
+	unit_cost: z.coerce.number().min(0, "El costo unitario no puede ser negativo.")
+});
+var purchaseSchema = z.object({
+	supplier_id: z.coerce.number().int().positive("El ID del proveedor es obligatorio."),
+	items: z.array(purchaseItemSchema).min(1, "La orden debe tener al menos un producto."),
+	payment_status: z.enum([
+		"PENDING",
+		"PAID",
+		"CANCELED"
+	]).optional().default("PENDING")
+});
+var userCreateSchema = z.object({
+	username: z.string().min(1, "El nombre de usuario es obligatorio.").max(50),
+	password: z.string().min(8, "La contraseña debe tener al menos 8 caracteres, una mayúscula, un número y un carácter especial").regex(/[A-Z]/, "Debe contener al menos una mayúscula").regex(/[a-z]/, "Debe contener al menos una minúscula").regex(/[0-9]/, "Debe contener al menos un número").regex(/[!@#$%^&*()_\-+=<>?/{}~|]/, "Debe contener al menos un carácter especial"),
+	role: z.enum(["ADMIN", "VENDEDOR"], { errorMap: () => ({ message: "El rol debe ser ADMIN o VENDEDOR." }) }),
+	question: z.string().optional(),
+	answer: z.string().optional()
+});
+z.object({
+	username: z.string().min(1, "El nombre de usuario es obligatorio.").max(50).optional(),
+	role: z.enum(["ADMIN", "VENDEDOR"]).optional()
+});
+var discountSchema = z.object({
+	name: z.string().min(1, "El nombre del descuento es obligatorio."),
+	type: z.enum(["PERCENTAGE", "FIXED_AMOUNT"], { errorMap: () => ({ message: "El tipo debe ser PERCENTAGE o FIXED_AMOUNT." }) }),
+	value: z.coerce.number().min(0, "El valor no puede ser negativo."),
+	is_active: z.boolean().optional(),
+	applicable_to: z.enum([
+		"ALL",
+		"CATEGORY",
+		"SPECIFIC"
+	]).optional(),
+	category_id: z.coerce.number().int().positive().optional().nullable(),
+	product_ids: z.array(z.coerce.number().int().positive()).optional(),
+	min_purchase_amount: z.coerce.number().min(0).optional().nullable(),
+	expires_at: z.coerce.date().optional().nullable()
+});
+var settingsSchema = z.record(z.enum([
+	"business_name",
+	"business_phone",
+	"business_address",
+	"business_tax_id",
+	"ticket_footer",
+	"business_logo",
+	"exchange_rate_usd_ves",
+	"tax_rate",
+	"tax_type",
+	"tax_included"
+]), z.string()).refine((val) => Object.keys(val).length > 0, { message: "Debe enviar al menos una configuración." });
+//#endregion
 //#region src/infrastructure/persistence/PrismaSettingsRepository.ts
 var PrismaSettingsRepository = class {
 	prisma;
@@ -784,11 +1086,11 @@ var PrismaSettingsRepository = class {
 		const taxRate = await this.get("tax_rate", "0");
 		const taxType = await this.get("tax_type", "none");
 		const taxIncluded = await this.get("tax_included", "false");
-		return {
-			taxRate: parseFloat(taxRate) || 0,
+		return taxSettingsSchema.parse({
+			taxRate: taxRate.trim() ? Number(taxRate) : NaN,
 			taxType,
-			taxIncluded: taxIncluded === "true"
-		};
+			taxIncluded: taxIncluded === "true" ? true : taxIncluded === "false" ? false : void 0
+		});
 	}
 	async updateTaxSettings(taxRate, taxType, taxIncluded) {
 		await this.upsertMany({
@@ -838,6 +1140,27 @@ var PrismaUserRepository = class {
 	async create(data) {
 		return this.prisma.user.create({
 			data,
+			select: {
+				id: true,
+				username: true,
+				role: true,
+				created_at: true,
+				updated_at: true
+			}
+		});
+	}
+	async createInitial(data) {
+		if (await this.prisma.$executeRaw`
+      INSERT INTO "users" (
+        "username", "password_hash", "role", "security_question", "security_answer_hash", "created_at", "updated_at"
+      )
+      SELECT
+        ${data.username}, ${data.password_hash}, ${data.role}, ${data.security_question ?? null}, ${data.security_answer_hash ?? null},
+        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+      WHERE NOT EXISTS (SELECT 1 FROM "users")
+    ` === 0) return null;
+		return this.prisma.user.findUnique({
+			where: { username: data.username },
 			select: {
 				id: true,
 				username: true,
@@ -1010,7 +1333,7 @@ var PrismaDashboardRepository = class {
 			_sum: { total: true }
 		});
 		const salesCount = await this.prisma.sale.count({ where: filterWhere });
-		const totalProfit = (await this.prisma.sale.findMany({
+		const totalProfit = fromMinorUnits((await this.prisma.sale.findMany({
 			where: filterWhere,
 			select: {
 				id: true,
@@ -1023,23 +1346,21 @@ var PrismaDashboardRepository = class {
 			}
 		})).reduce((acc, sale) => {
 			return acc + sale.items.reduce((itemAcc, item) => {
-				return itemAcc + item.quantity * (item.unit_price - item.purchase_price);
-			}, 0);
-		}, 0);
-		const activeProducts = await this.prisma.product.count({ where: { stock: { gt: 0 } } });
-		const totalClients = await this.prisma.client.count();
-		const lowStockCount = await this.prisma.product.count({ where: { stock: { lt: this.prisma.product.fields.min_stock } } });
+				return itemAcc + BigInt(item.quantity) * (item.unit_price - item.purchase_price);
+			}, 0n);
+		}, 0n));
+		const totalRevenue = fromMinorUnits(revenueResult._sum.total ?? 0n);
 		return {
-			todayRevenue: revenueResult._sum.total || 0,
+			todayRevenue: totalRevenue,
 			todayProfit: totalProfit,
 			todaySalesCount: salesCount,
-			totalRevenue: revenueResult._sum.total || 0,
+			totalRevenue,
 			totalProfit,
 			totalSales: salesCount,
-			activeProducts,
-			totalClients,
-			lowStockProducts: lowStockCount,
-			averageSale: salesCount > 0 ? (revenueResult._sum.total || 0) / salesCount : 0
+			activeProducts: await this.prisma.product.count({ where: { stock: { gt: 0 } } }),
+			totalClients: await this.prisma.client.count(),
+			lowStockProducts: await this.prisma.product.count({ where: { stock: { lt: this.prisma.product.fields.min_stock } } }),
+			averageSale: salesCount > 0 ? Money.fromSignedCents(revenueResult._sum.total ?? 0n).multiply(1 / salesCount).toNumber() : 0
 		};
 	}
 	async getWeeklySales(days = 7) {
@@ -1056,14 +1377,18 @@ var PrismaDashboardRepository = class {
 			const date = sale.created_at.toISOString().split("T")[0];
 			if (!acc[date]) acc[date] = {
 				date,
-				total: 0,
+				totalCents: 0n,
 				count: 0
 			};
-			acc[date].total += sale.total;
+			acc[date].totalCents += sale.total;
 			acc[date].count += 1;
 			return acc;
 		}, {});
-		return Object.values(groupedByDate);
+		return Object.values(groupedByDate).map(({ date, totalCents, count }) => ({
+			date,
+			total: fromMinorUnits(totalCents),
+			count
+		}));
 	}
 	async getLowStockProducts(limit = 10) {
 		return (await this.prisma.$queryRaw`
@@ -1085,13 +1410,18 @@ var PrismaDashboardRepository = class {
 	async getSalesByPaymentMethod(startDate, endDate) {
 		const where = {};
 		Object.assign(where, buildDateFilter("created_at", startDate, endDate));
-		return this.prisma.sale.groupBy({
+		return (await this.prisma.sale.groupBy({
 			by: ["payment_method"],
 			where,
 			_count: { id: true },
 			_sum: { total: true },
 			_avg: { total: true }
-		});
+		})).map((sale) => ({
+			...sale,
+			payment_method: sale.payment_method ?? "UNKNOWN",
+			_sum: { total: sale._sum.total === null ? null : fromMinorUnits(sale._sum.total) },
+			_avg: { total: sale._avg.total === null ? null : Number(sale._avg.total) / 100 }
+		}));
 	}
 	async getTopProducts(limit = 10, startDate, endDate) {
 		const where = {};
@@ -1118,7 +1448,7 @@ var PrismaDashboardRepository = class {
 				product_sku: product?.sku || "Unknown",
 				category: product?.category?.name || "Sin categoría",
 				total_quantity: item._sum.quantity || 0,
-				avg_price: item._avg.unit_price || 0,
+				avg_price: item._avg.unit_price === null ? 0 : Number(item._avg.unit_price) / 100,
 				times_sold: item._count.id
 			};
 		});
@@ -1144,8 +1474,8 @@ var PrismaDashboardRepository = class {
 				client_name: client?.name || "Cliente Desconocido",
 				client_dni: client?.dni || "N/A",
 				total_purchases: item._count.id,
-				total_spent: item._sum.total || 0,
-				avg_purchase: item._avg.total || 0
+				total_spent: item._sum.total === null ? 0 : fromMinorUnits(item._sum.total),
+				avg_purchase: item._avg.total === null ? 0 : Number(item._avg.total) / 100
 			};
 		});
 	}
@@ -1161,20 +1491,24 @@ var PrismaDashboardRepository = class {
 		});
 		const hours = Array.from({ length: 24 }, (_, i) => ({
 			hour: i,
-			total: 0,
+			totalCents: 0n,
 			count: 0
 		}));
 		sales.forEach((sale) => {
 			const hour = sale.created_at.getHours();
-			hours[hour].total += sale.total;
+			hours[hour].totalCents += sale.total;
 			hours[hour].count += 1;
 		});
-		return hours;
+		return hours.map(({ hour, totalCents, count }) => ({
+			hour,
+			total: fromMinorUnits(totalCents),
+			count
+		}));
 	}
 	async getCashRegisterSummary(startDate, endDate) {
 		const where = {};
 		Object.assign(where, buildDateFilter("opened_at", startDate, endDate));
-		const registers = await this.prisma.cashRegister.findMany({
+		const registerRecords = await this.prisma.cashRegister.findMany({
 			where,
 			select: {
 				id: true,
@@ -1184,17 +1518,14 @@ var PrismaDashboardRepository = class {
 			},
 			orderBy: { opened_at: "desc" }
 		});
+		const summary = {
+			totalRegisters: registerRecords.length,
+			totalOpening: fromMinorUnits(registerRecords.reduce((sum, register) => sum + register.opening_amount, 0n)),
+			totalSales: fromMinorUnits(registerRecords.reduce((sum, register) => sum + register.total_sales, 0n))
+		};
 		return {
-			registers,
-			summary: registers.reduce((acc, reg) => ({
-				totalRegisters: acc.totalRegisters + 1,
-				totalOpening: acc.totalOpening + Number(reg.opening_amount),
-				totalSales: acc.totalSales + Number(reg.total_sales)
-			}), {
-				totalRegisters: 0,
-				totalOpening: 0,
-				totalSales: 0
-			})
+			registers: fromPrismaMoney(registerRecords),
+			summary
 		};
 	}
 	async getInventoryMetrics() {
@@ -1223,9 +1554,9 @@ var PrismaDashboardRepository = class {
 			productsWithStock,
 			productsWithoutStock,
 			lowStockProducts,
-			totalPurchaseValue: inventoryValue._sum.price_purchase || 0,
-			totalSaleValue: inventorySaleValue._sum.price_sale || 0,
-			potentialProfit: (inventorySaleValue._sum.price_sale || 0) - (inventoryValue._sum.price_purchase || 0),
+			totalPurchaseValue: fromMinorUnits(inventoryValue._sum.price_purchase ?? 0n),
+			totalSaleValue: fromMinorUnits(inventorySaleValue._sum.price_sale ?? 0n),
+			potentialProfit: fromMinorUnits((inventorySaleValue._sum.price_sale ?? 0n) - (inventoryValue._sum.price_purchase ?? 0n)),
 			recentMovements
 		};
 	}
@@ -1240,17 +1571,17 @@ var PrismaDiscountRepository = class {
 	async findAll(activeOnly) {
 		const where = {};
 		if (activeOnly) where.is_active = true;
-		return this.prisma.discount.findMany({
+		return fromPrismaMoney(await this.prisma.discount.findMany({
 			where,
 			include: { category: { select: {
 				id: true,
 				name: true
 			} } },
 			orderBy: { created_at: "desc" }
-		});
+		}));
 	}
 	async findById(id) {
-		return await this.prisma.discount.findUnique({
+		return fromPrismaMoney(await this.prisma.discount.findUnique({
 			where: { id },
 			include: {
 				category: { select: {
@@ -1263,7 +1594,7 @@ var PrismaDiscountRepository = class {
 					sku: true
 				} } } }
 			}
-		});
+		}));
 	}
 	async findApplicableToProduct(productId, totalAmount) {
 		const product = await this.prisma.product.findUnique({
@@ -1283,10 +1614,14 @@ var PrismaDiscountRepository = class {
 					applicable_to: "SPECIFIC",
 					products: { some: { product_id: productId } }
 				}
-			]
+			],
+			AND: [{ OR: [{ expires_at: null }, { expires_at: { gt: /* @__PURE__ */ new Date() } }] }]
 		} });
-		if (totalAmount !== void 0) return discounts.filter((d) => d.min_purchase_amount === null || d.min_purchase_amount <= totalAmount);
-		return discounts;
+		if (totalAmount !== void 0) {
+			const minimumInMinorUnits = toMinorUnits(totalAmount);
+			return discounts.filter((d) => d.min_purchase_amount === null || (typeof d.min_purchase_amount === "bigint" ? d.min_purchase_amount : toMinorUnits(d.min_purchase_amount)) <= minimumInMinorUnits).map((discount) => fromPrismaMoney(discount));
+		}
+		return fromPrismaMoney(discounts);
 	}
 	async create(data) {
 		const { product_ids, ...discountData } = data;
@@ -1294,28 +1629,36 @@ var PrismaDiscountRepository = class {
 			const discount = await tx.discount.create({ data: {
 				name: discountData.name,
 				type: discountData.type,
-				value: discountData.value,
+				value: discountData.type === "PERCENTAGE" ? toScaledPercent(discountData.value) : toMinorUnits(discountData.value),
 				is_active: discountData.is_active ?? true,
 				applicable_to: discountData.applicable_to ?? "ALL",
 				category_id: discountData.category_id ?? null,
-				min_purchase_amount: discountData.min_purchase_amount ?? null
+				min_purchase_amount: discountData.min_purchase_amount == null ? null : toMinorUnits(discountData.min_purchase_amount),
+				expires_at: discountData.expires_at ?? null
 			} });
 			if (product_ids && product_ids.length > 0) await tx.productDiscount.createMany({ data: product_ids.map((pid) => ({
 				product_id: pid,
 				discount_id: discount.id
 			})) });
-			return discount;
+			return fromPrismaMoney(discount);
 		});
 	}
 	async update(id, data) {
 		const { product_ids, ...discountData } = data;
 		return this.prisma.$transaction(async (tx) => {
+			const currentDiscount = await tx.discount.findUnique({
+				where: { id },
+				select: { type: true }
+			});
+			if (!currentDiscount) throw new Error("Descuento no encontrado");
+			const effectiveType = discountData.type ?? currentDiscount.type;
 			const discount = await tx.discount.update({
 				where: { id },
 				data: {
 					...discountData,
+					value: discountData.value === void 0 ? void 0 : effectiveType === "PERCENTAGE" ? toScaledPercent(discountData.value) : toMinorUnits(discountData.value),
 					category_id: discountData.category_id ?? null,
-					min_purchase_amount: discountData.min_purchase_amount ?? null
+					min_purchase_amount: discountData.min_purchase_amount == null ? null : toMinorUnits(discountData.min_purchase_amount)
 				}
 			});
 			if (product_ids !== void 0) {
@@ -1325,7 +1668,7 @@ var PrismaDiscountRepository = class {
 					discount_id: id
 				})) });
 			}
-			return discount;
+			return fromPrismaMoney(discount);
 		});
 	}
 	async delete(id) {
@@ -2184,116 +2527,6 @@ var ExcelReportGenerator = class {
 	}
 };
 //#endregion
-//#region src/shared/schemas.ts
-var productSchema = z.object({
-	sku: z.string().min(1, "El SKU es obligatorio."),
-	name: z.string().min(1, "El nombre es obligatorio."),
-	description: z.string().optional(),
-	category_id: z.coerce.number().int().positive().optional().nullable(),
-	supplier_id: z.coerce.number().int().positive().optional().nullable(),
-	price_purchase: z.coerce.number().min(0, "El precio de compra no puede ser negativo."),
-	price_sale: z.coerce.number().min(0, "El precio de venta no puede ser negativo."),
-	stock: z.coerce.number().int().optional(),
-	min_stock: z.coerce.number().int().min(0).optional().default(10)
-});
-var saleItemSchema = z.object({
-	product_id: z.coerce.number().int().positive("El ID del producto es obligatorio."),
-	quantity: z.coerce.number().int().positive("La cantidad debe ser mayor a 0."),
-	unit_price: z.coerce.number().min(0, "El precio unitario no puede ser negativo."),
-	discount_id: z.coerce.number().int().positive().optional()
-});
-var saleSchema = z.object({
-	cash_register_id: z.coerce.number().int().positive("El ID de la caja es obligatorio."),
-	client_id: z.coerce.number().int().optional(),
-	client_dni: z.string().optional(),
-	client_name: z.string().optional(),
-	payment_method: z.enum(["CASH", "CARD"]).default("CASH"),
-	items: z.array(saleItemSchema).min(1, "La venta debe tener al menos un producto.")
-});
-z.object({ opening_amount: z.coerce.number().min(0, "El monto de apertura no puede ser negativo.") });
-z.object({
-	register_id: z.coerce.number().int().positive("El ID de la caja es obligatorio."),
-	closing_amount: z.coerce.number().min(0, "El monto de cierre no puede ser negativo.")
-});
-var clientSchema = z.object({
-	dni: z.string().min(1, "El DNI/Documento es obligatorio."),
-	name: z.string().min(1, "El nombre es obligatorio."),
-	phone: z.string().optional().nullable(),
-	code: z.string().min(1, "El código de cliente es obligatorio."),
-	tax_id: z.string().optional().nullable()
-});
-var categorySchema = z.object({ name: z.string().min(1, "El nombre de la categoría es obligatorio.").max(255) });
-z.object({
-	product_id: z.coerce.number().int().positive("El ID del producto es obligatorio."),
-	type: z.enum(["ENTRADA", "SALIDA"], { errorMap: () => ({ message: "El tipo debe ser ENTRADA o SALIDA." }) }),
-	quantity: z.coerce.number().int().positive("La cantidad debe ser mayor a 0.")
-});
-var supplierSchema = z.object({
-	name: z.string().min(1, "El nombre del proveedor es obligatorio."),
-	ruc: z.string().optional().nullable(),
-	phone: z.string().optional().nullable(),
-	email: z.string().email("Email inválido").optional().nullable().or(z.literal("")),
-	address: z.string().optional().nullable()
-});
-z.object({
-	name: z.string().min(1, "El nombre del proveedor es obligatorio.").optional(),
-	ruc: z.string().optional().nullable(),
-	phone: z.string().optional().nullable(),
-	email: z.string().email("Email inválido").optional().nullable().or(z.literal("")),
-	address: z.string().optional().nullable()
-});
-var purchaseItemSchema = z.object({
-	product_id: z.coerce.number().int().positive("El ID del producto es obligatorio."),
-	quantity: z.coerce.number().int().positive("La cantidad debe ser mayor a 0."),
-	unit_cost: z.coerce.number().min(0, "El costo unitario no puede ser negativo.")
-});
-var purchaseSchema = z.object({
-	supplier_id: z.coerce.number().int().positive("El ID del proveedor es obligatorio."),
-	items: z.array(purchaseItemSchema).min(1, "La orden debe tener al menos un producto."),
-	payment_status: z.enum([
-		"PENDING",
-		"PAID",
-		"CANCELED"
-	]).optional().default("PENDING")
-});
-var userCreateSchema = z.object({
-	username: z.string().min(1, "El nombre de usuario es obligatorio.").max(50),
-	password: z.string().min(8, "La contraseña debe tener al menos 8 caracteres, una mayúscula, un número y un carácter especial").regex(/[A-Z]/, "Debe contener al menos una mayúscula").regex(/[a-z]/, "Debe contener al menos una minúscula").regex(/[0-9]/, "Debe contener al menos un número").regex(/[!@#$%^&*()_\-+=<>?/{}~|]/, "Debe contener al menos un carácter especial"),
-	role: z.enum(["ADMIN", "VENDEDOR"], { errorMap: () => ({ message: "El rol debe ser ADMIN o VENDEDOR." }) }),
-	question: z.string().optional(),
-	answer: z.string().optional()
-});
-z.object({
-	username: z.string().min(1, "El nombre de usuario es obligatorio.").max(50).optional(),
-	role: z.enum(["ADMIN", "VENDEDOR"]).optional()
-});
-var discountSchema = z.object({
-	name: z.string().min(1, "El nombre del descuento es obligatorio."),
-	type: z.enum(["PERCENTAGE", "FIXED_AMOUNT"], { errorMap: () => ({ message: "El tipo debe ser PERCENTAGE o FIXED_AMOUNT." }) }),
-	value: z.coerce.number().min(0, "El valor no puede ser negativo."),
-	is_active: z.boolean().optional(),
-	applicable_to: z.enum([
-		"ALL",
-		"CATEGORY",
-		"SPECIFIC"
-	]).optional(),
-	category_id: z.coerce.number().int().positive().optional().nullable(),
-	product_ids: z.array(z.coerce.number().int().positive()).optional(),
-	min_purchase_amount: z.coerce.number().min(0).optional().nullable()
-});
-var settingsSchema = z.record(z.enum([
-	"business_name",
-	"business_phone",
-	"business_address",
-	"business_tax_id",
-	"ticket_footer",
-	"business_logo",
-	"exchange_rate_usd_ves",
-	"tax_rate",
-	"tax_type",
-	"tax_included"
-]), z.string()).refine((val) => Object.keys(val).length > 0, { message: "Debe enviar al menos una configuración." });
-//#endregion
 //#region src/backend/services/ProductService.ts
 var ProductService = class {
 	productRepo;
@@ -2492,6 +2725,48 @@ var ClientService = class {
 	}
 };
 //#endregion
+//#region src/domain/value-objects/Percentage.ts
+var Percentage = class Percentage {
+	_value;
+	constructor(_value) {
+		this._value = _value;
+	}
+	static create(value) {
+		if (!Number.isFinite(value)) throw new ValidationError("Percentage must be a finite number");
+		if (value < 0 || value > 100) throw new ValidationError("Percentage must be between 0 and 100");
+		return new Percentage(value);
+	}
+	get value() {
+		return this._value;
+	}
+	get decimal() {
+		return this._value / 100;
+	}
+	of(amount) {
+		return Money.create(amount).multiply(this.decimal).value;
+	}
+	apply(amount) {
+		return amount.multiply(this.decimal);
+	}
+	addTo(amount) {
+		const part = this.apply(amount);
+		return amount.add(part);
+	}
+	subtractFrom(amount) {
+		const part = this.apply(amount);
+		return amount.subtract(part);
+	}
+	equals(other) {
+		return this._value === other._value;
+	}
+	toString() {
+		return `${this._value}%`;
+	}
+	toNumber() {
+		return this._value;
+	}
+};
+//#endregion
 //#region src/backend/services/SaleService.ts
 var SaleService = class {
 	saleRepo;
@@ -2541,79 +2816,101 @@ var SaleService = class {
 		});
 		if (!await this.cashRegisterRepo.findOpen()) throw new BusinessRuleError("La caja no está abierta o no existe.");
 		let finalClientId = validated.client_id;
-		if (validated.client_dni && validated.client_name && !finalClientId) {
-			const existingClient = await this.clientRepo.findByDni(validated.client_dni);
+		const clientDni = validated.client_dni?.trim() || void 0;
+		const clientName = validated.client_name?.trim() || void 0;
+		if (Boolean(clientDni) !== Boolean(clientName)) throw new BusinessRuleError("Debe proporcionar el nombre y el documento del cliente.");
+		if (clientDni && clientName && !finalClientId) {
+			const existingClient = await this.clientRepo.findByDni(clientDni);
 			if (existingClient) finalClientId = existingClient.id;
 			else finalClientId = (await this.clientRepo.create({
-				dni: validated.client_dni,
-				name: validated.client_name,
+				dni: clientDni,
+				name: clientName,
 				code: `CLI-${Date.now()}`
 			})).id;
 		}
-		if (finalClientId) {
-			if (!await this.clientRepo.findById(finalClientId)) throw new NotFoundError("Cliente");
-		}
+		finalClientId ??= 1;
+		if (!await this.clientRepo.findById(finalClientId)) throw new NotFoundError("Cliente", finalClientId);
 		const productIds = validated.items.map((item) => item.product_id);
 		const products = await this.productRepo.findByIds(productIds);
-		const productMap = new Map(products.map((p) => [p.id, p]));
+		const productMap = new Map(products.map((product) => [product.id, product]));
 		for (const item of validated.items) {
 			const product = productMap.get(item.product_id);
 			if (!product) throw new NotFoundError(`Producto`, item.product_id);
+			if (!Number.isFinite(product.price_sale) || product.price_sale < 0 || !Number.isFinite(product.price_purchase) || product.price_purchase < 0) throw new BusinessRuleError(`El producto "${product.name}" tiene precios inválidos.`);
 			if (product.stock < item.quantity) throw new BusinessRuleError(`Stock insuficiente para "${product.name}". Stock actual: ${product.stock}, Cantidad solicitada: ${item.quantity}`);
 		}
+		const rawTotalMoney = validated.items.reduce((total, item) => {
+			const product = productMap.get(item.product_id);
+			if (!product) throw new NotFoundError("Producto", item.product_id);
+			return total.add(Money.create(product.price_sale).multiply(item.quantity));
+		}, Money.zero());
+		const rawTotal = rawTotalMoney.toNumber();
 		const itemsWithPurchasePrice = await Promise.all(validated.items.map(async (item) => {
 			const product = productMap.get(item.product_id);
-			let discountAmount = 0;
-			let finalUnitPrice = item.unit_price;
+			if (!product) throw new NotFoundError("Producto", item.product_id);
+			const unitPrice = product.price_sale;
+			const lineTotal = Money.create(unitPrice).multiply(item.quantity);
+			let discountAmountMoney = Money.zero();
+			let finalUnitPrice = unitPrice;
 			let discountName = null;
 			let discountType = null;
 			let discountValue = null;
 			if (item.discount_id) {
 				const discount = await this.discountRepo.findById(item.discount_id);
-				if (discount && discount.is_active) {
-					discountName = discount.name;
-					discountType = discount.type;
-					discountValue = discount.value;
-					const lineTotal = item.unit_price * item.quantity;
-					if (discount.type === "PERCENTAGE") discountAmount = lineTotal * (discount.value / 100);
-					else discountAmount = Math.min(discount.value, lineTotal);
-					discountAmount = parseFloat(discountAmount.toFixed(2));
-					finalUnitPrice = parseFloat(((lineTotal - discountAmount) / item.quantity).toFixed(2));
+				if (!discount) throw new NotFoundError("Descuento", item.discount_id);
+				if (!discount.is_active) throw new BusinessRuleError(`El descuento "${discount.name}" no está activo.`);
+				if (discount.expires_at && discount.expires_at.getTime() <= Date.now()) throw new BusinessRuleError(`El descuento "${discount.name}" ya venció.`);
+				if (!Number.isFinite(discount.value) || discount.value < 0 || discount.type === "PERCENTAGE" && discount.value > 100 || !["PERCENTAGE", "FIXED_AMOUNT"].includes(discount.type)) throw new BusinessRuleError(`El descuento "${discount.name}" tiene una configuración inválida.`);
+				if (!(await this.discountRepo.findApplicableToProduct(item.product_id, rawTotal)).some((applicableDiscount) => applicableDiscount.id === discount.id)) throw new BusinessRuleError(`El descuento "${discount.name}" no es aplicable a este producto o importe.`);
+				discountName = discount.name;
+				discountType = discount.type;
+				discountValue = discount.value;
+				if (discount.type === "PERCENTAGE") discountAmountMoney = Percentage.create(discount.value).apply(lineTotal);
+				else {
+					const fixedDiscount = Money.create(discount.value);
+					discountAmountMoney = fixedDiscount.isGreaterThan(lineTotal) ? lineTotal : fixedDiscount;
 				}
 			}
+			finalUnitPrice = lineTotal.subtract(discountAmountMoney).multiply(1 / item.quantity).toNumber();
 			return {
 				product_id: item.product_id,
 				quantity: item.quantity,
-				unit_price: item.unit_price,
-				purchase_price: product?.price_purchase || 0,
+				unit_price: unitPrice,
+				purchase_price: product.price_purchase,
 				discount_name: discountName,
 				discount_type: discountType,
 				discount_value: discountValue,
-				discount_amount: discountAmount,
+				discount_amount: discountAmountMoney.toNumber(),
 				final_unit_price: finalUnitPrice
 			};
 		}));
-		const rawTotal = itemsWithPurchasePrice.reduce((acc, item) => acc + item.unit_price * item.quantity, 0);
-		const totalDiscount = itemsWithPurchasePrice.reduce((acc, item) => acc + (item.discount_amount || 0), 0);
-		const taxSettings = await this.settingsRepo.getTaxSettings();
-		let subtotal = rawTotal - totalDiscount;
-		subtotal = parseFloat(subtotal.toFixed(2));
-		let taxAmount = 0;
-		let total = subtotal;
+		const totalDiscountMoney = itemsWithPurchasePrice.reduce((total, item) => total.add(Money.create(item.discount_amount || 0)), Money.zero());
+		const taxSettings = taxSettingsSchema.parse(await this.settingsRepo.getTaxSettings());
+		const discountedTotal = rawTotalMoney.subtract(totalDiscountMoney);
+		let subtotalMoney = discountedTotal;
+		let taxAmountMoney = Money.zero();
 		if (taxSettings.taxType !== "none" && taxSettings.taxRate > 0) {
-			taxAmount = parseFloat((subtotal * taxSettings.taxRate).toFixed(2));
-			total = parseFloat((subtotal + taxAmount).toFixed(2));
+			const taxRate = Money.ratioFromNumber(taxSettings.taxRate);
+			if (taxSettings.taxIncluded) {
+				taxAmountMoney = discountedTotal.multiplyRatio(taxRate.numerator, taxRate.denominator + taxRate.numerator);
+				subtotalMoney = discountedTotal.subtract(taxAmountMoney);
+			} else taxAmountMoney = subtotalMoney.multiplyRatio(taxRate.numerator, taxRate.denominator);
 		}
+		const totalMoney = subtotalMoney.add(taxAmountMoney);
+		const subtotal = subtotalMoney.toNumber();
+		const taxAmount = taxAmountMoney.toNumber();
+		const total = totalMoney.toNumber();
+		const totalDiscount = totalDiscountMoney.toNumber();
 		const registerInput = {
 			cash_register_id: validated.cash_register_id,
-			client_id: finalClientId || 1,
+			client_id: finalClientId,
 			subtotal,
 			tax_amount: taxAmount,
 			total,
 			discount_total: totalDiscount,
 			items: itemsWithPurchasePrice,
 			payment_method: validated.payment_method,
-			exchange_rate: saleData.exchange_rate || 0
+			exchange_rate: validated.exchange_rate ?? 0
 		};
 		const saleId = await this.saleRepo.registerSale(registerInput);
 		this.dashboardService.invalidateCache();
@@ -2662,7 +2959,7 @@ var CashRegisterService = class {
 		return register;
 	}
 	async openRegister(openingAmount, userId = 1) {
-		if (isNaN(openingAmount) || openingAmount < 0) throw new ValidationError("El monto de apertura no puede ser negativo.");
+		if (!Number.isFinite(openingAmount) || openingAmount < 0) throw new ValidationError("El monto de apertura no puede ser negativo.");
 		if (await this.cashRegisterRepo.findOpen()) throw new ConflictError("Ya hay una caja abierta para el día de hoy.");
 		const cashRegister = await this.cashRegisterRepo.create(openingAmount);
 		await this.auditLogRepo.create({
@@ -2677,14 +2974,19 @@ var CashRegisterService = class {
 		};
 	}
 	async closeRegister(registerId, closingAmount, userId = 1) {
-		if (isNaN(closingAmount) || closingAmount < 0) throw new ValidationError("El monto de cierre no puede ser negativo.");
+		if (!Number.isFinite(closingAmount) || closingAmount < 0) throw new ValidationError("El monto de cierre no puede ser negativo.");
 		const register = await this.cashRegisterRepo.findById(registerId);
 		if (!register) throw new NotFoundError("Caja");
-		const expectedCash = Number(register.opening_amount) + Number(register.total_sales);
-		const difference = Number(closingAmount) - expectedCash;
+		const openingMoney = Money.create(register.opening_amount);
+		const totalSalesMoney = Money.create(register.total_sales);
+		const expectedCashMoney = openingMoney.add(totalSalesMoney);
+		const closingMoney = Money.create(closingAmount);
+		const differenceMoney = closingMoney.subtractSigned(expectedCashMoney);
+		const expectedCash = expectedCashMoney.toNumber();
+		const difference = differenceMoney.toNumber();
 		const salesCount = await this.cashRegisterRepo.getSalesCount(register.id, register.opened_at);
-		const status = difference === 0 ? "PERFECT" : difference > 0 ? "SURPLUS" : "MISSING";
-		await this.cashRegisterRepo.close(register.id, Number(closingAmount), difference, status);
+		const status = differenceMoney.cents === 0n ? "PERFECT" : differenceMoney.cents > 0n ? "SURPLUS" : "MISSING";
+		await this.cashRegisterRepo.close(register.id, closingMoney.toNumber(), difference, status);
 		await this.auditLogRepo.create({
 			userId,
 			action: "CLOSE_CASH_REGISTER",
@@ -2697,7 +2999,7 @@ var CashRegisterService = class {
 			openingAmount: register.opening_amount,
 			totalSales: register.total_sales,
 			expectedCash,
-			realCash: Number(closingAmount),
+			realCash: closingMoney.toNumber(),
 			difference,
 			status,
 			salesCount
@@ -2899,6 +3201,19 @@ var SettingsService = class {
 		return this.settingsRepo.getAll();
 	}
 	async updateSettings(settings) {
+		if ([
+			"tax_rate",
+			"tax_type",
+			"tax_included"
+		].some((key) => key in settings)) {
+			const currentTaxSettings = await this.settingsRepo.getTaxSettings();
+			const taxIncluded = settings.tax_included === void 0 ? currentTaxSettings.taxIncluded : settings.tax_included === "true" ? true : settings.tax_included === "false" ? false : void 0;
+			taxSettingsSchema.parse({
+				taxRate: settings.tax_rate === void 0 ? currentTaxSettings.taxRate : Number(settings.tax_rate),
+				taxType: settings.tax_type ?? currentTaxSettings.taxType,
+				taxIncluded
+			});
+		}
 		await this.settingsRepo.upsertMany(settings);
 		return { success: true };
 	}
@@ -2909,7 +3224,12 @@ var SettingsService = class {
 		return this.settingsRepo.getTaxSettings();
 	}
 	async updateTaxSettings(taxRate, taxType, taxIncluded) {
-		await this.settingsRepo.updateTaxSettings(taxRate, taxType, taxIncluded);
+		const validated = taxSettingsSchema.parse({
+			taxRate,
+			taxType,
+			taxIncluded
+		});
+		await this.settingsRepo.updateTaxSettings(validated.taxRate, validated.taxType, validated.taxIncluded);
 		return { success: true };
 	}
 };
@@ -3081,30 +3401,35 @@ function getRecord(key) {
 	}
 	return record;
 }
-function checkRateLimit(key) {
+function checkRateLimit(key, policy = {}) {
+	const maxAttempts = policy.maxAttempts ?? MAX_ATTEMPTS;
+	const lockoutMs = policy.lockoutMs ?? LOCKOUT_MS;
 	const record = getRecord(key);
 	const elapsed = Date.now() - record.firstAttempt;
-	if (record.count >= MAX_ATTEMPTS) {
-		if (elapsed < LOCKOUT_MS) return {
+	if (record.count >= maxAttempts) {
+		if (elapsed < lockoutMs) return {
 			allowed: false,
 			remainingAttempts: 0,
 			locked: true,
-			lockoutRemainingMs: LOCKOUT_MS - elapsed
+			lockoutRemainingMs: lockoutMs - elapsed
 		};
 		record.count = 0;
 		record.firstAttempt = Date.now();
 	}
 	return {
 		allowed: true,
-		remainingAttempts: MAX_ATTEMPTS - record.count,
+		remainingAttempts: maxAttempts - record.count,
 		locked: false,
 		lockoutRemainingMs: 0
 	};
 }
-function recordFailure(key) {
+function recordAttempt(key) {
 	const record = getRecord(key);
 	record.count += 1;
 	if (record.count === 1) record.firstAttempt = Date.now();
+}
+function recordFailure(key) {
+	recordAttempt(key);
 }
 function resetRateLimit(key) {
 	store.delete(key);
@@ -3112,41 +3437,49 @@ function resetRateLimit(key) {
 //#endregion
 //#region src/backend/services/AuthService.ts
 var recoveryTokens = /* @__PURE__ */ new Map();
+var RECOVERY_PROMPT = "Ingresa la respuesta de seguridad que configuraste para tu cuenta.";
+var RECOVERY_FAILURE = "No se pudo verificar la respuesta";
+var RECOVERY_LOCKED = "No se pudo continuar con la recuperación";
+var RECOVERY_RATE_LIMIT = {
+	maxAttempts: 5,
+	lockoutMs: 60 * 1e3
+};
+var dummySecurityAnswerHash = bcrypt.hash(crypto.randomUUID(), 10);
+var getRecoveryRateLimitKey = (username) => `recovery:${typeof username === "string" ? username.trim().toLowerCase() : ""}`;
 var AuthService = class {
 	userRepo;
 	constructor(userRepo) {
 		this.userRepo = userRepo;
 	}
 	async getSecurityQuestion(username) {
-		try {
-			const user = await this.userRepo.findByUsername(username);
-			if (!user || !user.security_question) return {
-				success: false,
-				error: "Usuario no encontrado o no tiene pregunta de seguridad configurada"
-			};
-			return {
-				success: true,
-				question: user.security_question
-			};
-		} catch (error) {
-			logger.error({ err: error }, "Get security question error");
-			return {
-				success: false,
-				error: "Error interno del servidor"
-			};
-		}
+		const rateLimitKey = getRecoveryRateLimitKey(username);
+		if (!checkRateLimit(rateLimitKey, RECOVERY_RATE_LIMIT).allowed) return {
+			success: false,
+			error: RECOVERY_LOCKED
+		};
+		recordAttempt(rateLimitKey);
+		return {
+			success: true,
+			question: RECOVERY_PROMPT
+		};
 	}
 	async verifySecurityAnswer(username, answer) {
+		const rateLimitKey = getRecoveryRateLimitKey(username);
+		if (!checkRateLimit(rateLimitKey, RECOVERY_RATE_LIMIT).allowed) return {
+			success: false,
+			error: RECOVERY_FAILURE
+		};
+		recordAttempt(rateLimitKey);
 		try {
-			const user = await this.userRepo.findByUsername(username);
-			if (!user || !user.security_answer_hash) return {
+			const lookupUsername = typeof username === "string" ? username : "";
+			const user = await this.userRepo.findByUsername(lookupUsername);
+			const answerHash = user?.security_answer_hash ?? await dummySecurityAnswerHash;
+			const isMatch = await bcrypt.compare(String(answer ?? "").toLowerCase().trim(), answerHash);
+			if (!user?.security_answer_hash || !isMatch) return {
 				success: false,
-				error: "Usuario no encontrado o no tiene pregunta de seguridad configurada"
+				error: RECOVERY_FAILURE
 			};
-			if (!await bcrypt.compare(answer.toLowerCase().trim(), user.security_answer_hash)) return {
-				success: false,
-				error: "Respuesta incorrecta"
-			};
+			resetRateLimit(rateLimitKey);
 			const token = crypto.randomUUID();
 			recoveryTokens.set(token, {
 				username,
@@ -3262,6 +3595,59 @@ var AuthService = class {
 			};
 		}
 	}
+	async registerInitialAdmin(userData) {
+		try {
+			const pwCheck = validatePassword(userData.password);
+			if (!pwCheck.valid) return {
+				success: false,
+				error: pwCheck.error
+			};
+			const user = await this.userRepo.createInitial(await this.prepareUserData(userData));
+			if (!user) return {
+				success: false,
+				error: "La configuración inicial ya fue completada"
+			};
+			return this.registrationSuccess(user);
+		} catch (error) {
+			logger.error({ err: error }, "Initial admin registration error");
+			if (error.code === "P2002") return {
+				success: false,
+				error: "El nombre de usuario ya está en uso"
+			};
+			return {
+				success: false,
+				error: "Error interno del servidor"
+			};
+		}
+	}
+	async prepareUserData(userData) {
+		const salt = await bcrypt.genSalt(10);
+		const hashedPassword = await bcrypt.hash(userData.password, salt);
+		let security_answer_hash;
+		if (userData.security_question && userData.security_answer) {
+			const answerSalt = await bcrypt.genSalt(10);
+			security_answer_hash = await bcrypt.hash(userData.security_answer.toLowerCase().trim(), answerSalt);
+		}
+		return {
+			username: userData.username,
+			password_hash: hashedPassword,
+			role: userData.role,
+			security_question: userData.security_question || null,
+			security_answer_hash: security_answer_hash || null
+		};
+	}
+	registrationSuccess(user) {
+		return {
+			success: true,
+			user: {
+				id: user.id,
+				username: user.username,
+				role: user.role,
+				created_at: user.created_at,
+				updated_at: user.updated_at
+			}
+		};
+	}
 	async register(userData) {
 		try {
 			if (await this.userRepo.exists(userData.username)) return {
@@ -3273,30 +3659,8 @@ var AuthService = class {
 				success: false,
 				error: pwCheck.error
 			};
-			const salt = await bcrypt.genSalt(10);
-			const hashedPassword = await bcrypt.hash(userData.password, salt);
-			let security_answer_hash;
-			if (userData.security_question && userData.security_answer) {
-				const answerSalt = await bcrypt.genSalt(10);
-				security_answer_hash = await bcrypt.hash(userData.security_answer.toLowerCase().trim(), answerSalt);
-			}
-			const user = await this.userRepo.create({
-				username: userData.username,
-				password_hash: hashedPassword,
-				role: userData.role,
-				security_question: userData.security_question || null,
-				security_answer_hash: security_answer_hash || null
-			});
-			return {
-				success: true,
-				user: {
-					id: user.id,
-					username: user.username,
-					role: user.role,
-					created_at: user.created_at,
-					updated_at: user.updated_at
-				}
-			};
+			const user = await this.userRepo.create(await this.prepareUserData(userData));
+			return this.registrationSuccess(user);
 		} catch (error) {
 			logger.error({ err: error }, "Register error");
 			if (error.code === "P2002") return {
@@ -3801,7 +4165,7 @@ var DiscountService = class {
 		if (!discount) throw new NotFoundError("Descuento");
 		return discount;
 	}
-	async createDiscount(data, userId = 1) {
+	async createDiscount(data, _userId = 1) {
 		return {
 			success: true,
 			id: (await this.discountRepo.create(data)).id
@@ -3823,15 +4187,16 @@ var DiscountService = class {
 		return this.discountRepo.findApplicableToProduct(productId, totalAmount);
 	}
 	calculateDiscount(product, discount, quantity) {
-		const lineTotal = product.price_sale * quantity;
+		const lineTotal = Money.create(product.price_sale).multiply(quantity);
 		let discountAmount;
-		if (discount.type === "PERCENTAGE") discountAmount = lineTotal * (discount.value / 100);
-		else discountAmount = Math.min(discount.value, lineTotal);
-		discountAmount = parseFloat(discountAmount.toFixed(2));
-		const finalLineTotal = lineTotal - discountAmount;
+		if (discount.type === "PERCENTAGE") discountAmount = Percentage.create(discount.value).apply(lineTotal);
+		else {
+			const fixedDiscount = Money.create(discount.value);
+			discountAmount = fixedDiscount.isGreaterThan(lineTotal) ? lineTotal : fixedDiscount;
+		}
 		return {
-			finalUnitPrice: parseFloat((finalLineTotal / quantity).toFixed(2)),
-			discountAmount
+			finalUnitPrice: lineTotal.subtract(discountAmount).multiply(1 / quantity).toNumber(),
+			discountAmount: discountAmount.toNumber()
 		};
 	}
 };
@@ -3952,6 +4317,9 @@ function wrapIpc(handler, schema) {
 		}
 	};
 }
+function handleIpcError(error) {
+	return formatError(error instanceof Error ? error : new Error(String(error)));
+}
 //#endregion
 //#region src/backend/auth/session.ts
 var currentUser = null;
@@ -3996,205 +4364,110 @@ function requireRole(...roles) {
 	};
 }
 //#endregion
-//#region src/backend/ipc.ts
+//#region src/backend/ipc/shared.ts
 var $ = new Proxy({}, { get(_, prop) {
 	return getContainer()[prop];
 } });
-function setupIpcHandlers() {
-	/**
-	* HEALTH CHECK
-	*/
-	ipcMain.handle("dialog:showConfirm", async (_, options) => {
-		return (await dialog.showMessageBox({
-			type: "question",
-			buttons: ["Sí", "No"],
-			defaultId: 0,
-			cancelId: 1,
-			title: options.title || "Confirmación",
-			message: options.message
-		})).response === 0;
-	});
-	ipcMain.handle("health:check", async () => {
+function withRoles(roles, handler) {
+	const authorizedHandler = requireRole(...roles)(handler);
+	return (async (...args) => {
 		try {
-			await $.prisma.$queryRaw`SELECT 1`;
-			return {
-				success: true,
-				database: "connected",
-				timestamp: (/* @__PURE__ */ new Date()).toISOString()
-			};
+			return await authorizedHandler(...args);
 		} catch (error) {
-			logger.error("[Health] Database check failed:", error);
-			return {
-				success: false,
-				database: "disconnected",
-				timestamp: (/* @__PURE__ */ new Date()).toISOString()
-			};
+			return handleIpcError(error);
 		}
 	});
-	/**
-	* DASHBOARD
-	*/
-	ipcMain.handle("dashboard:getStats", async (_, startDate, endDate) => {
+}
+var requireSession = (handler) => withRoles(["ADMIN", "VENDEDOR"], handler);
+var requireAdmin = (handler) => withRoles(["ADMIN"], handler);
+function getSessionUserId() {
+	const user = getCurrentUser();
+	if (!user) throw new UnauthorizedError();
+	return user.id;
+}
+//#endregion
+//#region src/backend/ipc/administrationHandlers.ts
+function registerAdministrationHandlers() {
+	ipcMain.handle("users:getAll", requireAdmin(async () => {
 		try {
-			return await $.dashboardService.getStats(startDate, endDate);
+			return await requireRole("ADMIN")(async () => {
+				return await $.userService.getAllUsers();
+			})();
 		} catch (error) {
-			logger.error("[Dashboard] getStats error:", error);
-			return sanitizedCatch(error, "Error al obtener estadísticas del dashboard");
+			logger.error("[Users] getAll error:", error);
+			return sanitizedCatch(error, "Error al obtener usuarios");
 		}
-	});
-	ipcMain.handle("dashboard:getWeeklySales", async (_, days) => {
+	}));
+	ipcMain.handle("users:getById", requireAdmin(async (_, id) => {
 		try {
-			return await $.dashboardService.getWeeklySales(days);
+			return await requireRole("ADMIN")(async () => {
+				return await $.userService.getUserById(id);
+			})();
 		} catch (error) {
-			logger.error("[Dashboard] getWeeklySales error:", error);
+			logger.error("[Users] getById error:", error);
+			return sanitizedCatch(error, "Error al obtener usuario");
+		}
+	}));
+	ipcMain.handle("users:create", wrapIpc(requireRole("ADMIN")((userData) => $.userService.createUser(userData, getSessionUserId())), userCreateSchema));
+	ipcMain.handle("users:update", wrapIpc(requireRole("ADMIN")(async (id, userData) => {
+		const parsed = userCreateSchema.partial().parse(userData);
+		return await $.userService.updateUser(id, parsed, getSessionUserId());
+	})));
+	ipcMain.handle("users:delete", wrapIpc(requireRole("ADMIN")((id) => $.userService.deleteUser(id, getSessionUserId()))));
+	ipcMain.handle("users:changePassword", wrapIpc(requireRole("ADMIN")((userId, newPassword) => $.userService.changePassword(userId, newPassword, getSessionUserId()))));
+	ipcMain.handle("suppliers:getAll", requireSession(async (_, search) => {
+		try {
+			return await $.supplierService.getAllSuppliers(search);
+		} catch (error) {
 			return [];
 		}
-	});
-	ipcMain.handle("dashboard:getLowStock", async (_, limit) => {
+	}));
+	ipcMain.handle("suppliers:getById", requireSession(async (_, id) => {
 		try {
-			return await $.dashboardService.getLowStockProducts(limit || 50);
-		} catch (error) {
-			logger.error("[Dashboard] getLowStock error:", error);
-			return [];
-		}
-	});
-	ipcMain.handle("dashboard:getSalesByPayment", async (_, startDate, endDate) => {
-		try {
-			return await $.dashboardService.getSalesByPaymentMethod(startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getSalesByPayment error:", error);
-			return [];
-		}
-	});
-	ipcMain.handle("dashboard:getTopProducts", async (_, limit, startDate, endDate) => {
-		try {
-			return await $.dashboardService.getTopProducts(limit, startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getTopProducts error:", error);
-			return [];
-		}
-	});
-	ipcMain.handle("dashboard:getTopClients", async (_, limit, startDate, endDate) => {
-		try {
-			return await $.dashboardService.getTopClients(limit, startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getTopClients error:", error);
-			return [];
-		}
-	});
-	ipcMain.handle("dashboard:getSalesByHour", async (_, startDate, endDate) => {
-		try {
-			return await $.dashboardService.getSalesByHour(startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getSalesByHour error:", error);
-			return [];
-		}
-	});
-	ipcMain.handle("dashboard:getCashSummary", async (_, startDate, endDate) => {
-		try {
-			return await $.dashboardService.getCashRegisterSummary(startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getCashSummary error:", error);
-			return sanitizedCatch(error, "Error al obtener resumen de caja");
-		}
-	});
-	ipcMain.handle("dashboard:getInventoryMetrics", async () => {
-		try {
-			return await $.dashboardService.getInventoryMetrics();
-		} catch (error) {
-			logger.error("[Dashboard] getInventoryMetrics error:", error);
-			return sanitizedCatch(error, "Error al obtener métricas de inventario");
-		}
-	});
-	ipcMain.handle("dashboard:invalidateCache", async () => {
-		try {
-			$.dashboardService.invalidateCache();
-			return { success: true };
-		} catch (error) {
-			logger.error("[Dashboard] invalidateCache error:", error);
-			return sanitizedCatch(error, "Error al limpiar caché");
-		}
-	});
-	/**
-	* SETTINGS
-	*/
-	ipcMain.handle("settings:getAll", async () => {
-		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.settingsService.getSettings();
-		} catch (error) {
-			logger.error("[Settings] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener configuración");
-		}
-	});
-	ipcMain.handle("settings:update", async (_, settings) => {
-		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			const parsed = settingsSchema.safeParse(settings);
-			if (!parsed.success) return {
-				success: false,
-				message: "Error de validación: " + parsed.error.issues.map((e) => e.message).join(", ")
-			};
-			await $.settingsService.updateSettings(parsed.data);
-			logger.info("Settings saved successfully");
-			return { success: true };
-		} catch (error) {
-			logger.error({
-				err: error,
-				settings: Object.keys(settings)
-			}, "[Settings] update error");
-			return sanitizedCatch(error, "Error al guardar configuración");
-		}
-	});
-	/**
-	* CASH REGISTERS
-	*/
-	ipcMain.handle("cash:getOpen", async () => {
-		try {
-			return await $.cashRegisterService.getOpenRegister();
+			return await $.supplierService.getSupplierById(id);
 		} catch (error) {
 			return null;
 		}
-	});
-	ipcMain.handle("cash:getAll", async (_, startDate, endDate) => {
+	}));
+	ipcMain.handle("suppliers:create", wrapIpc(requireRole("ADMIN")((data) => $.supplierService.createSupplier(data, getSessionUserId())), supplierSchema));
+	ipcMain.handle("suppliers:update", wrapIpc(requireRole("ADMIN")(async (id, data) => {
+		const parsed = supplierSchema.partial().parse(data);
+		return await $.supplierService.updateSupplier(id, parsed, getSessionUserId());
+	})));
+	ipcMain.handle("suppliers:delete", wrapIpc(requireRole("ADMIN")((id) => $.supplierService.deleteSupplier(id, getSessionUserId()))));
+	ipcMain.handle("purchases:getAll", requireAdmin(async (_, supplierId, status) => {
 		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.cashRegisterService.getAllRegisters(startDate, endDate);
+			return await $.purchaseService.getAllPurchases(supplierId, status);
 		} catch (error) {
-			logger.error("[Cash] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener cajas");
+			return [];
 		}
-	});
-	ipcMain.handle("cash:getDetails", async (_, id) => {
+	}));
+	ipcMain.handle("purchases:getById", requireAdmin(async (_, id) => {
 		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.cashRegisterService.getRegisterDetails(id);
+			return await $.purchaseService.getPurchaseById(id);
 		} catch (error) {
-			logger.error("[Cash] getDetails error:", error);
-			return sanitizedCatch(error, "Error al obtener detalles de caja");
+			return null;
 		}
-	});
-	ipcMain.handle("cash:getDailySummary", async (_, registerId) => {
+	}));
+	ipcMain.handle("purchases:create", wrapIpc(requireRole("ADMIN")((data) => $.purchaseService.createPurchase(data, getSessionUserId())), purchaseSchema));
+	ipcMain.handle("purchases:receive", wrapIpc(requireRole("ADMIN")((purchaseId) => $.purchaseService.receivePurchase(purchaseId, getSessionUserId()))));
+	ipcMain.handle("purchases:cancel", wrapIpc(requireRole("ADMIN")((purchaseId) => $.purchaseService.cancelPurchase(purchaseId, getSessionUserId()))));
+	ipcMain.handle("purchases:updatePaymentStatus", wrapIpc(requireRole("ADMIN")((purchaseId, paymentStatus) => $.purchaseService.updatePaymentStatus(purchaseId, paymentStatus))));
+	ipcMain.handle("backup:create", wrapIpc(requireRole("ADMIN")((label) => $.backupService.createBackup(label))));
+	ipcMain.handle("backup:list", requireAdmin(async () => {
 		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.cashRegisterService.getDailySummary(registerId);
+			return await $.backupService.listBackups();
 		} catch (error) {
-			logger.error("[Cash] getDailySummary error:", error);
-			return sanitizedCatch(error, "Error al obtener resumen del día");
+			logger.error("[IPC] Error listing backups:", error);
+			return [];
 		}
-	});
-	ipcMain.handle("cash:open", wrapIpc(requireRole("ADMIN")((amount, userId) => $.cashRegisterService.openRegister(amount, userId))));
-	ipcMain.handle("cash:close", wrapIpc(requireRole("ADMIN")((id, amount, userId) => $.cashRegisterService.closeRegister(id, amount, userId))));
+	}));
+	ipcMain.handle("backup:restore", wrapIpc(requireRole("ADMIN")((backupPath) => $.backupService.restoreBackup(backupPath))));
+	ipcMain.handle("backup:delete", wrapIpc(requireRole("ADMIN")((backupPath) => $.backupService.deleteBackup(backupPath))));
+}
+//#endregion
+//#region src/backend/ipc/authSetupHandlers.ts
+function registerAuthSetupHandlers() {
 	/**
 	* AUTH
 	*/
@@ -4260,34 +4533,19 @@ function setupIpcHandlers() {
 	});
 	ipcMain.handle("setup:complete", async (_, data) => {
 		try {
-			const result = await $.authService.register({
+			const result = await $.authService.registerInitialAdmin({
 				username: data.user.username,
 				password: data.user.password,
 				role: "ADMIN",
-				password_hash: "",
 				security_question: data.user.security_question,
 				security_answer: data.user.security_answer
 			});
-			let user;
-			if (result.success && result.user) {
-				user = result.user;
-				logger.info({ userId: user.id }, "User created during setup");
-			} else if (result.error?.includes("ya existe")) {
-				const existing = await $.userRepo.findByUsername(data.user.username);
-				if (!existing) return {
-					success: false,
-					message: "Error al verificar el usuario existente"
-				};
-				user = {
-					id: existing.id,
-					username: existing.username,
-					role: existing.role
-				};
-				logger.info({ userId: user.id }, "User already exists, reusing");
-			} else return {
+			if (!result.success || !result.user) return {
 				success: false,
 				message: result.error || "Error al crear el usuario"
 			};
+			const user = result.user;
+			logger.info({ userId: user.id }, "User created during setup");
 			setCurrentUser({
 				id: user.id,
 				username: user.username,
@@ -4315,100 +4573,106 @@ function setupIpcHandlers() {
 			return sanitizedCatch(error, "Error durante la configuración inicial");
 		}
 	});
+}
+//#endregion
+//#region src/backend/ipc/catalogHandlers.ts
+function registerCatalogHandlers() {
 	/**
 	* CLIENTS
 	*/
-	ipcMain.handle("clients:getAll", async (_, search) => {
+	ipcMain.handle("clients:getAll", requireSession(async (_, search) => {
 		try {
 			return await $.clientService.getAllClients(search);
 		} catch (error) {
 			logger.error("[Clients] getAll error:", error);
 			return sanitizedCatch(error, "Error al obtener clientes");
 		}
-	});
-	ipcMain.handle("clients:getById", async (_, id) => {
+	}));
+	ipcMain.handle("clients:getById", requireSession(async (_, id) => {
 		try {
 			return await $.clientService.getClientById(id);
 		} catch (error) {
 			logger.error("[Clients] getById error:", error);
 			return sanitizedCatch(error, "Error al obtener cliente");
 		}
-	});
-	ipcMain.handle("clients:create", wrapIpc((clientData, userId) => $.clientService.createClient(clientData, userId), clientSchema));
-	ipcMain.handle("clients:update", wrapIpc((id, clientData, userId) => $.clientService.updateClient(id, clientData, userId)));
-	ipcMain.handle("clients:delete", async (_, id, userId) => {
+	}));
+	ipcMain.handle("clients:create", wrapIpc(requireSession((clientData) => $.clientService.createClient(clientData, getSessionUserId())), clientSchema));
+	ipcMain.handle("clients:update", wrapIpc(requireSession((id, clientData) => $.clientService.updateClient(id, clientData, getSessionUserId()))));
+	ipcMain.handle("clients:delete", requireAdmin(async (_, id) => {
 		try {
-			return await $.clientService.deleteClient(id, userId);
+			return await $.clientService.deleteClient(id, getSessionUserId());
 		} catch (error) {
 			logger.error("[Clients] delete error:", error);
 			return sanitizedCatch(error, "Error al eliminar cliente");
 		}
-	});
+	}));
 	/**
 	* PRODUCTS
 	*/
-	ipcMain.handle("products:getAll", async (_, search, categoryId) => {
+	ipcMain.handle("products:getAll", requireSession(async (_, search, categoryId) => {
 		try {
 			return await $.productService.getAllProducts(search, categoryId);
 		} catch (error) {
 			logger.error("[Products] getAll error:", error);
 			return sanitizedCatch(error, "Error al obtener productos");
 		}
-	});
-	ipcMain.handle("products:getById", async (_, id) => {
+	}));
+	ipcMain.handle("products:getById", requireSession(async (_, id) => {
 		try {
 			return await $.productService.getProductById(id);
 		} catch (error) {
 			logger.error("[Products] getById error:", error);
 			return sanitizedCatch(error, "Error al obtener producto");
 		}
-	});
-	ipcMain.handle("products:getLowStock", async () => {
+	}));
+	ipcMain.handle("products:getLowStock", requireSession(async () => {
 		try {
 			return await $.dashboardService.getLowStockProducts(50);
 		} catch (error) {
 			logger.error("Get low stock products error:", error);
 			return [];
 		}
-	});
-	ipcMain.handle("products:create", wrapIpc((productData, userId) => $.productService.createProduct(productData, userId), productSchema));
-	ipcMain.handle("products:update", wrapIpc((id, productData, userId) => $.productService.updateProduct(id, productData, userId)));
-	ipcMain.handle("products:delete", async (_, id, userId) => {
+	}));
+	ipcMain.handle("products:create", wrapIpc(requireAdmin((productData) => $.productService.createProduct(productData, getSessionUserId())), productSchema));
+	ipcMain.handle("products:update", wrapIpc(requireAdmin((id, productData) => $.productService.updateProduct(id, productData, getSessionUserId()))));
+	ipcMain.handle("products:delete", requireAdmin(async (_, id) => {
 		try {
-			return await $.productService.deleteProduct(id, userId);
+			return await $.productService.deleteProduct(id, getSessionUserId());
 		} catch (error) {
 			logger.error("[Products] delete error:", error);
 			return sanitizedCatch(error, "Error al eliminar producto");
 		}
-	});
-	ipcMain.handle("products:addStock", async (_, productId, quantity, userId, reason) => {
+	}));
+	ipcMain.handle("products:addStock", requireAdmin(async (_, productId, quantity, reasonOrUserId, legacyReason) => {
 		try {
-			return await $.productService.addStock(productId, quantity, userId, reason);
+			const reason = legacyReason ?? (typeof reasonOrUserId === "string" ? reasonOrUserId : void 0);
+			return await $.productService.addStock(productId, quantity, getSessionUserId(), reason);
 		} catch (error) {
 			logger.error("[Products] addStock error:", error);
 			return sanitizedCatch(error, "Error al añadir stock");
 		}
-	});
-	ipcMain.handle("products:removeStock", async (_, productId, quantity, userId, reason) => {
+	}));
+	ipcMain.handle("products:removeStock", requireAdmin(async (_, productId, quantity, reasonOrUserId, legacyReason) => {
 		try {
-			return await $.productService.removeStock(productId, quantity, userId, reason);
+			const reason = legacyReason ?? (typeof reasonOrUserId === "string" ? reasonOrUserId : void 0);
+			return await $.productService.removeStock(productId, quantity, getSessionUserId(), reason);
 		} catch (error) {
 			logger.error("[Products] removeStock error:", error);
 			return sanitizedCatch(error, "Error al reducir stock");
 		}
-	});
-	ipcMain.handle("products:getMovements", async (_, productId, limit) => {
+	}));
+	ipcMain.handle("products:getMovements", requireSession(async (_, productId, limit) => {
 		try {
 			return await $.productService.getInventoryMovements(productId, limit);
 		} catch (error) {
 			logger.error("[Products] getMovements error:", error);
 			return sanitizedCatch(error, "Error al obtener movimientos");
 		}
-	});
+	}));
 	/**
 	* DISCOUNTS
 	*/
-	ipcMain.handle("discounts:getAll", async (_, activeOnly) => {
+	ipcMain.handle("discounts:getAll", requireSession(async (_, activeOnly) => {
 		try {
 			if (!getCurrentUser()) throw new UnauthorizedError();
 			return await $.discountService.getAllDiscounts(activeOnly);
@@ -4416,8 +4680,8 @@ function setupIpcHandlers() {
 			logger.error("[Discounts] getAll error:", error);
 			return sanitizedCatch(error, "Error al obtener descuentos");
 		}
-	});
-	ipcMain.handle("discounts:getById", async (_, id) => {
+	}));
+	ipcMain.handle("discounts:getById", requireSession(async (_, id) => {
 		try {
 			if (!getCurrentUser()) throw new UnauthorizedError();
 			return await $.discountService.getDiscountById(id);
@@ -4425,7 +4689,7 @@ function setupIpcHandlers() {
 			logger.error("[Discounts] getById error:", error);
 			return sanitizedCatch(error, "Error al obtener descuento");
 		}
-	});
+	}));
 	ipcMain.handle("discounts:create", wrapIpc(requireRole("ADMIN")(async (data) => {
 		const parsed = discountSchema.parse(data);
 		return await $.discountService.createDiscount(parsed);
@@ -4437,7 +4701,7 @@ function setupIpcHandlers() {
 	ipcMain.handle("discounts:delete", wrapIpc(requireRole("ADMIN")(async (id) => {
 		return await $.discountService.deleteDiscount(id);
 	})));
-	ipcMain.handle("discounts:getApplicable", async (_, productId, totalAmount) => {
+	ipcMain.handle("discounts:getApplicable", requireSession(async (_, productId, totalAmount) => {
 		try {
 			if (!getCurrentUser()) throw new UnauthorizedError();
 			return await $.discountService.getApplicableDiscounts(productId, totalAmount);
@@ -4445,119 +4709,35 @@ function setupIpcHandlers() {
 			logger.error("[Discounts] getApplicable error:", error);
 			return [];
 		}
-	});
-	/**
-	* SALES
-	*/
-	ipcMain.handle("sales:getAll", async (_, startDate, endDate, clientId, cashRegisterId) => {
-		try {
-			return await $.saleService.getAllSales(startDate, endDate, clientId, cashRegisterId);
-		} catch (error) {
-			logger.error("[Sales] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener ventas");
-		}
-	});
-	ipcMain.handle("sales:getToday", async () => {
-		try {
-			return await $.saleService.getTodaySales();
-		} catch (error) {
-			logger.error("[Sales] getToday error:", error);
-			return sanitizedCatch(error, "Error al obtener ventas del día");
-		}
-	});
-	ipcMain.handle("sales:getLast", async () => {
-		try {
-			return await $.saleService.getLastSale();
-		} catch (error) {
-			logger.error("[Sales] getLast error:", error);
-			return null;
-		}
-	});
-	ipcMain.handle("sales:getStats", async (_, startDate, endDate) => {
-		try {
-			return await $.saleService.getSalesStats(startDate, endDate);
-		} catch (error) {
-			logger.error("[Sales] getStats error:", error);
-			return sanitizedCatch(error, "Error al obtener estadísticas");
-		}
-	});
-	ipcMain.handle("sales:getDetails", async (_, saleId) => {
-		try {
-			return await $.saleService.getSaleDetails(saleId);
-		} catch (error) {
-			logger.error("[Sales] getDetails error:", error);
-			return sanitizedCatch(error, "Error al obtener detalles de venta");
-		}
-	});
-	ipcMain.handle("sales:register", wrapIpc(async (saleData, itemsData, userId) => {
-		return $.saleService.registerSale(saleData, itemsData, userId);
-	}, saleSchema.omit({ items: true })));
-	ipcMain.handle("sales:cancel", async (_, saleId, userId) => {
-		try {
-			return await $.saleService.cancelSale(saleId, userId);
-		} catch (error) {
-			logger.error("[Sales] cancel error:", error);
-			return sanitizedCatch(error, "Error al cancelar venta");
-		}
-	});
+	}));
 	/**
 	* CATEGORIES
 	*/
-	ipcMain.handle("categories:getAll", async (_, search) => {
+	ipcMain.handle("categories:getAll", requireSession(async (_, search) => {
 		return await $.categoryService.getAllCategories(search);
-	});
-	ipcMain.handle("categories:getById", async (_, id) => {
+	}));
+	ipcMain.handle("categories:getById", requireSession(async (_, id) => {
 		try {
 			return await $.categoryService.getCategoryById(id);
 		} catch (error) {
 			logger.error("[Categories] getById error:", error);
 			return sanitizedCatch(error, "Error al obtener categoría");
 		}
-	});
-	ipcMain.handle("categories:create", wrapIpc(requireRole("ADMIN")(async (categoryData, userId) => {
-		return await $.categoryService.createCategory(categoryData, userId);
+	}));
+	ipcMain.handle("categories:create", wrapIpc(requireRole("ADMIN")(async (categoryData) => {
+		return await $.categoryService.createCategory(categoryData, getSessionUserId());
 	}), categorySchema));
-	ipcMain.handle("categories:update", wrapIpc(requireRole("ADMIN")(async (id, categoryData, userId) => {
+	ipcMain.handle("categories:update", wrapIpc(requireRole("ADMIN")(async (id, categoryData) => {
 		const parsed = categorySchema.parse(categoryData);
-		return await $.categoryService.updateCategory(id, parsed, userId);
+		return await $.categoryService.updateCategory(id, parsed, getSessionUserId());
 	})));
-	ipcMain.handle("categories:delete", wrapIpc(requireRole("ADMIN")(async (id, userId) => {
-		return await $.categoryService.deleteCategory(id, userId);
+	ipcMain.handle("categories:delete", wrapIpc(requireRole("ADMIN")(async (id) => {
+		return await $.categoryService.deleteCategory(id, getSessionUserId());
 	})));
-	/**
-	* USERS
-	*/
-	ipcMain.handle("users:getAll", async () => {
-		try {
-			return await requireRole("ADMIN")(async () => {
-				return await $.userService.getAllUsers();
-			})();
-		} catch (error) {
-			logger.error("[Users] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener usuarios");
-		}
-	});
-	ipcMain.handle("users:getById", async (_, id) => {
-		try {
-			return await requireRole("ADMIN")(async () => {
-				return await $.userService.getUserById(id);
-			})();
-		} catch (error) {
-			logger.error("[Users] getById error:", error);
-			return sanitizedCatch(error, "Error al obtener usuario");
-		}
-	});
-	ipcMain.handle("users:create", wrapIpc(requireRole("ADMIN")((userData, createdBy) => $.userService.createUser(userData, createdBy)), userCreateSchema));
-	ipcMain.handle("users:update", wrapIpc(requireRole("ADMIN")(async (id, userData, updatedBy) => {
-		const parsed = userCreateSchema.partial().parse(userData);
-		return await $.userService.updateUser(id, parsed, updatedBy);
-	})));
-	ipcMain.handle("users:delete", wrapIpc(requireRole("ADMIN")((id, deletedBy) => $.userService.deleteUser(id, deletedBy))));
-	ipcMain.handle("users:changePassword", wrapIpc(requireRole("ADMIN")((userId, newPassword, changedBy) => $.userService.changePassword(userId, newPassword, changedBy))));
 	/**
 	* INVENTORY MOVEMENTS
 	*/
-	ipcMain.handle("movements:getAll", async () => {
+	ipcMain.handle("movements:getAll", requireAdmin(async () => {
 		try {
 			const user = getCurrentUser();
 			if (!user) throw new UnauthorizedError();
@@ -4574,84 +4754,11 @@ function setupIpcHandlers() {
 		} catch (error) {
 			return [];
 		}
-	});
-	/**
-	* SUPPLIERS
-	*/
-	ipcMain.handle("suppliers:getAll", async (_, search) => {
-		try {
-			return await $.supplierService.getAllSuppliers(search);
-		} catch (error) {
-			return [];
-		}
-	});
-	ipcMain.handle("suppliers:getById", async (_, id) => {
-		try {
-			return await $.supplierService.getSupplierById(id);
-		} catch (error) {
-			return null;
-		}
-	});
-	ipcMain.handle("suppliers:create", wrapIpc(requireRole("ADMIN")((data, userId) => $.supplierService.createSupplier(data, userId)), supplierSchema));
-	ipcMain.handle("suppliers:update", wrapIpc(requireRole("ADMIN")(async (id, data, userId) => {
-		const parsed = supplierSchema.partial().parse(data);
-		return await $.supplierService.updateSupplier(id, parsed, userId);
-	})));
-	ipcMain.handle("suppliers:delete", wrapIpc(requireRole("ADMIN")((id, userId) => $.supplierService.deleteSupplier(id, userId))));
-	/**
-	* PURCHASES
-	*/
-	ipcMain.handle("purchases:getAll", async (_, supplierId, status) => {
-		try {
-			return await $.purchaseService.getAllPurchases(supplierId, status);
-		} catch (error) {
-			return [];
-		}
-	});
-	ipcMain.handle("purchases:getById", async (_, id) => {
-		try {
-			return await $.purchaseService.getPurchaseById(id);
-		} catch (error) {
-			return null;
-		}
-	});
-	ipcMain.handle("purchases:create", wrapIpc(requireRole("ADMIN")((data, userId) => $.purchaseService.createPurchase(data, userId)), purchaseSchema));
-	ipcMain.handle("purchases:receive", wrapIpc(requireRole("ADMIN")((purchaseId, userId) => $.purchaseService.receivePurchase(purchaseId, userId))));
-	ipcMain.handle("purchases:cancel", wrapIpc(requireRole("ADMIN")((purchaseId, userId) => $.purchaseService.cancelPurchase(purchaseId, userId))));
-	ipcMain.handle("purchases:updatePaymentStatus", wrapIpc(requireRole("ADMIN")((purchaseId, paymentStatus) => $.purchaseService.updatePaymentStatus(purchaseId, paymentStatus))));
-	ipcMain.handle("backup:create", wrapIpc(requireRole("ADMIN")((label) => $.backupService.createBackup(label))));
-	ipcMain.handle("backup:list", async () => {
-		try {
-			return await $.backupService.listBackups();
-		} catch (error) {
-			logger.error("[IPC] Error listing backups:", error);
-			return [];
-		}
-	});
-	ipcMain.handle("backup:restore", wrapIpc(requireRole("ADMIN")((backupPath) => $.backupService.restoreBackup(backupPath))));
-	ipcMain.handle("backup:delete", wrapIpc(requireRole("ADMIN")((backupPath) => $.backupService.deleteBackup(backupPath))));
-	ipcMain.handle("settings:getTax", async () => {
-		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.settingsService.getTaxSettings();
-		} catch (error) {
-			logger.error("[Settings] getTax error:", error);
-			return sanitizedCatch(error, "Error al obtener configuración de impuestos");
-		}
-	});
-	ipcMain.handle("settings:updateTax", async (_, taxRate, taxType, taxIncluded) => {
-		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.settingsService.updateTaxSettings(taxRate, taxType, taxIncluded);
-		} catch (error) {
-			logger.error({ err: error }, "[Settings] updateTax error");
-			return sanitizedCatch(error, "Error al guardar configuración de impuestos");
-		}
-	});
+	}));
+}
+//#endregion
+//#region src/backend/ipc/reportHandlers.ts
+function registerReportHandlers() {
 	ipcMain.handle("reports:generate", wrapIpc(requireRole("ADMIN")(async (raw) => {
 		const startDate = raw.startDate ? new Date(raw.startDate) : void 0;
 		let endDate;
@@ -4683,7 +4790,7 @@ function setupIpcHandlers() {
 			success: false,
 			message: "Cancelado por el usuario"
 		};
-		await fs$1.writeFile(filePath, buffer);
+		await fs$2.writeFile(filePath, buffer);
 		return {
 			success: true,
 			path: filePath
@@ -4707,7 +4814,7 @@ function setupIpcHandlers() {
 			success: false,
 			message: "Cancelado por el usuario"
 		};
-		await fs$1.writeFile(filePath, buffer);
+		await fs$2.writeFile(filePath, buffer);
 		return {
 			success: true,
 			path: filePath
@@ -4731,7 +4838,7 @@ function setupIpcHandlers() {
 			success: false,
 			message: "Cancelado por el usuario"
 		};
-		await fs$1.writeFile(filePath, buffer);
+		await fs$2.writeFile(filePath, buffer);
 		return {
 			success: true,
 			path: filePath
@@ -4739,7 +4846,568 @@ function setupIpcHandlers() {
 	})));
 }
 //#endregion
+//#region src/backend/ipc/salesCashHandlers.ts
+function registerSalesCashHandlers() {
+	/**
+	* CASH REGISTERS
+	*/
+	ipcMain.handle("cash:getOpen", requireSession(async () => {
+		try {
+			return await $.cashRegisterService.getOpenRegister();
+		} catch (error) {
+			return null;
+		}
+	}));
+	ipcMain.handle("cash:getAll", requireAdmin(async (_, startDate, endDate) => {
+		try {
+			const user = getCurrentUser();
+			if (!user) throw new UnauthorizedError();
+			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
+			return await $.cashRegisterService.getAllRegisters(startDate, endDate);
+		} catch (error) {
+			logger.error("[Cash] getAll error:", error);
+			return sanitizedCatch(error, "Error al obtener cajas");
+		}
+	}));
+	ipcMain.handle("cash:getDetails", requireAdmin(async (_, id) => {
+		try {
+			const user = getCurrentUser();
+			if (!user) throw new UnauthorizedError();
+			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
+			return await $.cashRegisterService.getRegisterDetails(id);
+		} catch (error) {
+			logger.error("[Cash] getDetails error:", error);
+			return sanitizedCatch(error, "Error al obtener detalles de caja");
+		}
+	}));
+	ipcMain.handle("cash:getDailySummary", requireAdmin(async (_, registerId) => {
+		try {
+			const user = getCurrentUser();
+			if (!user) throw new UnauthorizedError();
+			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
+			return await $.cashRegisterService.getDailySummary(registerId);
+		} catch (error) {
+			logger.error("[Cash] getDailySummary error:", error);
+			return sanitizedCatch(error, "Error al obtener resumen del día");
+		}
+	}));
+	ipcMain.handle("cash:open", wrapIpc(requireRole("ADMIN")((amount) => $.cashRegisterService.openRegister(amount, getSessionUserId()))));
+	ipcMain.handle("cash:close", wrapIpc(requireRole("ADMIN")((id, amount) => $.cashRegisterService.closeRegister(id, amount, getSessionUserId()))));
+	/**
+	* SALES
+	*/
+	ipcMain.handle("sales:getAll", requireSession(async (_, startDate, endDate, clientId, cashRegisterId) => {
+		try {
+			return await $.saleService.getAllSales(startDate, endDate, clientId, cashRegisterId);
+		} catch (error) {
+			logger.error("[Sales] getAll error:", error);
+			return sanitizedCatch(error, "Error al obtener ventas");
+		}
+	}));
+	ipcMain.handle("sales:getToday", requireSession(async () => {
+		try {
+			return await $.saleService.getTodaySales();
+		} catch (error) {
+			logger.error("[Sales] getToday error:", error);
+			return sanitizedCatch(error, "Error al obtener ventas del día");
+		}
+	}));
+	ipcMain.handle("sales:getLast", requireSession(async () => {
+		try {
+			return await $.saleService.getLastSale();
+		} catch (error) {
+			logger.error("[Sales] getLast error:", error);
+			return null;
+		}
+	}));
+	ipcMain.handle("sales:getStats", requireSession(async (_, startDate, endDate) => {
+		try {
+			return await $.saleService.getSalesStats(startDate, endDate);
+		} catch (error) {
+			logger.error("[Sales] getStats error:", error);
+			return sanitizedCatch(error, "Error al obtener estadísticas");
+		}
+	}));
+	ipcMain.handle("sales:getDetails", requireSession(async (_, saleId) => {
+		try {
+			return await $.saleService.getSaleDetails(saleId);
+		} catch (error) {
+			logger.error("[Sales] getDetails error:", error);
+			return sanitizedCatch(error, "Error al obtener detalles de venta");
+		}
+	}));
+	ipcMain.handle("sales:register", wrapIpc(requireSession(async (saleData, itemsData) => $.saleService.registerSale(saleData, itemsData, getSessionUserId())), saleSchema.omit({ items: true })));
+	ipcMain.handle("sales:cancel", requireAdmin(async (_, saleId) => {
+		try {
+			return await $.saleService.cancelSale(saleId, getSessionUserId());
+		} catch (error) {
+			logger.error("[Sales] cancel error:", error);
+			return sanitizedCatch(error, "Error al cancelar venta");
+		}
+	}));
+}
+//#endregion
+//#region src/backend/ipc/settingsHandlers.ts
+function registerSettingsHandlers() {
+	ipcMain.handle("settings:getAll", requireSession(async () => {
+		try {
+			return await $.settingsService.getSettings();
+		} catch (error) {
+			logger.error("[Settings] getAll error:", error);
+			return sanitizedCatch(error, "Error al obtener configuración");
+		}
+	}));
+	ipcMain.handle("settings:update", requireAdmin(async (_, settings) => {
+		try {
+			const user = getCurrentUser();
+			if (!user) throw new UnauthorizedError();
+			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
+			const parsed = settingsSchema.safeParse(settings);
+			if (!parsed.success) return {
+				success: false,
+				message: "Error de validación: " + parsed.error.issues.map((e) => e.message).join(", ")
+			};
+			await $.settingsService.updateSettings(parsed.data);
+			logger.info("Settings saved successfully");
+			return { success: true };
+		} catch (error) {
+			logger.error({
+				err: error,
+				settings: Object.keys(settings)
+			}, "[Settings] update error");
+			return sanitizedCatch(error, "Error al guardar configuración");
+		}
+	}));
+	ipcMain.handle("settings:getTax", requireSession(async () => {
+		try {
+			return await $.settingsService.getTaxSettings();
+		} catch (error) {
+			logger.error("[Settings] getTax error:", error);
+			return sanitizedCatch(error, "Error al obtener configuración de impuestos");
+		}
+	}));
+	ipcMain.handle("settings:updateTax", requireAdmin(async (_, taxRate, taxType, taxIncluded) => {
+		try {
+			const user = getCurrentUser();
+			if (!user) throw new UnauthorizedError();
+			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
+			return await $.settingsService.updateTaxSettings(taxRate, taxType, taxIncluded);
+		} catch (error) {
+			logger.error({ err: error }, "[Settings] updateTax error");
+			return sanitizedCatch(error, "Error al guardar configuración de impuestos");
+		}
+	}));
+}
+//#endregion
+//#region src/backend/ipc/systemHandlers.ts
+function registerSystemHandlers() {
+	ipcMain.handle("dialog:showConfirm", async (_, options) => {
+		return (await dialog.showMessageBox({
+			type: "question",
+			buttons: ["Sí", "No"],
+			defaultId: 0,
+			cancelId: 1,
+			title: options.title || "Confirmación",
+			message: options.message
+		})).response === 0;
+	});
+	ipcMain.handle("health:check", async () => {
+		try {
+			await $.prisma.$queryRaw`SELECT 1`;
+			return {
+				success: true,
+				database: "connected",
+				timestamp: (/* @__PURE__ */ new Date()).toISOString()
+			};
+		} catch (error) {
+			logger.error("[Health] Database check failed:", error);
+			return {
+				success: false,
+				database: "disconnected",
+				timestamp: (/* @__PURE__ */ new Date()).toISOString()
+			};
+		}
+	});
+	ipcMain.handle("dashboard:getStats", requireAdmin(async (_, startDate, endDate) => {
+		try {
+			return await $.dashboardService.getStats(startDate, endDate);
+		} catch (error) {
+			logger.error("[Dashboard] getStats error:", error);
+			return sanitizedCatch(error, "Error al obtener estadísticas del dashboard");
+		}
+	}));
+	ipcMain.handle("dashboard:getWeeklySales", requireAdmin(async (_, days) => {
+		try {
+			return await $.dashboardService.getWeeklySales(days);
+		} catch (error) {
+			logger.error("[Dashboard] getWeeklySales error:", error);
+			return [];
+		}
+	}));
+	ipcMain.handle("dashboard:getLowStock", requireSession(async (_, limit) => {
+		try {
+			return await $.dashboardService.getLowStockProducts(limit || 50);
+		} catch (error) {
+			logger.error("[Dashboard] getLowStock error:", error);
+			return [];
+		}
+	}));
+	ipcMain.handle("dashboard:getSalesByPayment", requireAdmin(async (_, startDate, endDate) => {
+		try {
+			return await $.dashboardService.getSalesByPaymentMethod(startDate, endDate);
+		} catch (error) {
+			logger.error("[Dashboard] getSalesByPayment error:", error);
+			return [];
+		}
+	}));
+	ipcMain.handle("dashboard:getTopProducts", requireAdmin(async (_, limit, startDate, endDate) => {
+		try {
+			return await $.dashboardService.getTopProducts(limit, startDate, endDate);
+		} catch (error) {
+			logger.error("[Dashboard] getTopProducts error:", error);
+			return [];
+		}
+	}));
+	ipcMain.handle("dashboard:getTopClients", requireAdmin(async (_, limit, startDate, endDate) => {
+		try {
+			return await $.dashboardService.getTopClients(limit, startDate, endDate);
+		} catch (error) {
+			logger.error("[Dashboard] getTopClients error:", error);
+			return [];
+		}
+	}));
+	ipcMain.handle("dashboard:getSalesByHour", requireAdmin(async (_, startDate, endDate) => {
+		try {
+			return await $.dashboardService.getSalesByHour(startDate, endDate);
+		} catch (error) {
+			logger.error("[Dashboard] getSalesByHour error:", error);
+			return [];
+		}
+	}));
+	ipcMain.handle("dashboard:getCashSummary", requireAdmin(async (_, startDate, endDate) => {
+		try {
+			return await $.dashboardService.getCashRegisterSummary(startDate, endDate);
+		} catch (error) {
+			logger.error("[Dashboard] getCashSummary error:", error);
+			return sanitizedCatch(error, "Error al obtener resumen de caja");
+		}
+	}));
+	ipcMain.handle("dashboard:getInventoryMetrics", requireAdmin(async () => {
+		try {
+			return await $.dashboardService.getInventoryMetrics();
+		} catch (error) {
+			logger.error("[Dashboard] getInventoryMetrics error:", error);
+			return sanitizedCatch(error, "Error al obtener métricas de inventario");
+		}
+	}));
+	ipcMain.handle("dashboard:invalidateCache", requireAdmin(async () => {
+		try {
+			$.dashboardService.invalidateCache();
+			return { success: true };
+		} catch (error) {
+			logger.error("[Dashboard] invalidateCache error:", error);
+			return sanitizedCatch(error, "Error al limpiar caché");
+		}
+	}));
+}
+//#endregion
+//#region src/backend/ipc.ts
+function setupIpcHandlers() {
+	registerSystemHandlers();
+	registerSettingsHandlers();
+	registerSalesCashHandlers();
+	registerAuthSetupHandlers();
+	registerCatalogHandlers();
+	registerAdministrationHandlers();
+	registerReportHandlers();
+}
+//#endregion
+//#region src/backend/utils/discountExpirationMigration.ts
+async function addDiscountExpiryColumn(prisma) {
+	const columns = await prisma.$queryRawUnsafe("PRAGMA table_info(\"discounts\")");
+	if (!Array.isArray(columns) || columns.length === 0) return false;
+	if (columns.some((column) => typeof column === "object" && column !== null && "name" in column && column.name === "expires_at")) return false;
+	await prisma.$executeRawUnsafe("ALTER TABLE \"discounts\" ADD COLUMN \"expires_at\" DATETIME");
+	return true;
+}
+//#endregion
+//#region src/backend/utils/exactMoneyMigration.ts
+var migrationVersion = "20261222140000_exact_money";
+var moneyFields = [
+	{
+		table: "products",
+		column: "price_purchase",
+		scale: "money"
+	},
+	{
+		table: "products",
+		column: "price_sale",
+		scale: "money"
+	},
+	{
+		table: "cash_registers",
+		column: "opening_amount",
+		scale: "money"
+	},
+	{
+		table: "cash_registers",
+		column: "total_sales",
+		scale: "money"
+	},
+	{
+		table: "cash_registers",
+		column: "closing_amount",
+		scale: "money"
+	},
+	{
+		table: "cash_registers",
+		column: "difference",
+		scale: "money"
+	},
+	{
+		table: "sales",
+		column: "total",
+		scale: "money"
+	},
+	{
+		table: "sales",
+		column: "subtotal",
+		scale: "money"
+	},
+	{
+		table: "sales",
+		column: "tax_amount",
+		scale: "money"
+	},
+	{
+		table: "sales",
+		column: "discount_total",
+		scale: "money"
+	},
+	{
+		table: "sale_items",
+		column: "unit_price",
+		scale: "money"
+	},
+	{
+		table: "sale_items",
+		column: "purchase_price",
+		scale: "money"
+	},
+	{
+		table: "sale_items",
+		column: "discount_amount",
+		scale: "money"
+	},
+	{
+		table: "sale_items",
+		column: "final_unit_price",
+		scale: "money"
+	},
+	{
+		table: "purchases",
+		column: "total_amount",
+		scale: "money"
+	},
+	{
+		table: "purchase_items",
+		column: "unit_cost",
+		scale: "money"
+	},
+	{
+		table: "discounts",
+		column: "min_purchase_amount",
+		scale: "money"
+	},
+	{
+		table: "discounts",
+		column: "value",
+		scale: "discount",
+		discriminator: "type"
+	},
+	{
+		table: "sale_items",
+		column: "discount_value",
+		scale: "discount",
+		discriminator: "discount_type"
+	}
+];
+var tableNames = [...new Set(moneyFields.map(({ table }) => table))];
+function quoteIdentifier(identifier) {
+	return `"${identifier.replaceAll("\"", "\"\"")}"`;
+}
+function splitSqlStatements$1(sql) {
+	const statements = [];
+	let current = "";
+	let inString = false;
+	let stringChar = "";
+	for (let i = 0; i < sql.length; i++) {
+		const character = sql[i];
+		const next = sql[i + 1] ?? "";
+		if (inString) {
+			current += character;
+			if (character === stringChar && sql[i - 1] !== "\\") inString = false;
+			continue;
+		}
+		if (character === "-" && next === "-") {
+			while (i < sql.length && sql[i] !== "\n") i++;
+			continue;
+		}
+		if (character === "'" || character === "\"") {
+			inString = true;
+			stringChar = character;
+			current += character;
+			continue;
+		}
+		if (character === ";") {
+			if (current.trim()) statements.push(current.trim());
+			current = "";
+			continue;
+		}
+		current += character;
+	}
+	if (current.trim()) statements.push(current.trim());
+	return statements;
+}
+async function getRows(client, query) {
+	const result = await client.$queryRawUnsafe(query);
+	return Array.isArray(result) ? result : [];
+}
+async function getColumnTypes(client) {
+	const types = /* @__PURE__ */ new Map();
+	for (const table of tableNames) {
+		const rows = await getRows(client, `PRAGMA table_info(${quoteIdentifier(table)})`);
+		for (const row of rows) if (typeof row.name === "string" && typeof row.type === "string") types.set(`${table}.${row.name}`, row.type.toUpperCase());
+	}
+	return types;
+}
+function fieldValueToInteger(value, scale, type) {
+	return scale === "percent" || scale === "discount" && type === "PERCENTAGE" ? toScaledPercent(value) : toMinorUnits(value);
+}
+var migrationTables = /* @__PURE__ */ new Map([
+	["__money_products", "products"],
+	["__money_cash_registers", "cash_registers"],
+	["__money_sales", "sales"],
+	["__money_sale_items", "sale_items"],
+	["__money_purchases", "purchases"],
+	["__money_purchase_items", "purchase_items"],
+	["__money_discounts", "discounts"]
+]);
+async function copyTableWithExactMoney(client, targetTable, sourceTable) {
+	const rows = await getRows(client, `SELECT * FROM ${quoteIdentifier(sourceTable)}`);
+	if (rows.length === 0) return;
+	const columns = (await getRows(client, `PRAGMA table_info(${quoteIdentifier(targetTable)})`)).map((column) => column.name).filter((name) => typeof name === "string");
+	const tableFields = new Map(moneyFields.filter((field) => field.table === sourceTable).map((field) => [field.column, field]));
+	const placeholders = `(${columns.map(() => "?").join(", ")})`;
+	const batchSize = 20;
+	for (let offset = 0; offset < rows.length; offset += batchSize) {
+		const batch = rows.slice(offset, offset + batchSize);
+		const values = batch.flatMap((row) => columns.map((column) => {
+			const original = row[column];
+			if (original === null || original === void 0) return null;
+			const field = tableFields.get(column);
+			if (field && typeof original === "number") {
+				const discriminator = field.discriminator ? row[field.discriminator] : void 0;
+				return fieldValueToInteger(original, field.scale, discriminator);
+			}
+			return original instanceof Date ? original.toISOString() : original;
+		}));
+		const sql = `INSERT INTO ${quoteIdentifier(targetTable)} (${columns.map(quoteIdentifier).join(", ")}) VALUES ${batch.map(() => placeholders).join(", ")}`;
+		await client.$executeRawUnsafe(sql, ...values);
+	}
+}
+async function validateLegacyData(client) {
+	let roundedValues = 0;
+	const rowCounts = /* @__PURE__ */ new Map();
+	for (const table of tableNames) {
+		const rows = await getRows(client, `SELECT COUNT(*) AS count FROM ${quoteIdentifier(table)}`);
+		rowCounts.set(table, Number(rows[0]?.count ?? 0));
+	}
+	for (const field of moneyFields) {
+		const discriminatorSelection = field.discriminator ? `, ${quoteIdentifier(field.discriminator)} AS discriminator` : "";
+		const rows = await getRows(client, `SELECT ${quoteIdentifier(field.column)} AS value${discriminatorSelection} FROM ${quoteIdentifier(field.table)} WHERE ${quoteIdentifier(field.column)} IS NOT NULL`);
+		for (const row of rows) {
+			const value = row.value;
+			if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`El valor ${field.table}.${field.column} no es un número finito; la migración fue cancelada.`);
+			const minorUnits = fieldValueToInteger(value, field.scale, row.discriminator);
+			if (minorUnits > BigInt(Number.MAX_SAFE_INTEGER) || minorUnits < BigInt(Number.MIN_SAFE_INTEGER)) throw new Error(`El valor ${field.table}.${field.column} excede el rango seguro; la migración fue cancelada.`);
+			if ((field.scale === "percent" || field.scale === "discount" && row.discriminator === "PERCENTAGE" ? Number(minorUnits) / 1e6 : fromMinorUnits(minorUnits)) !== value) roundedValues++;
+		}
+	}
+	return {
+		roundedValues,
+		rowCounts
+	};
+}
+async function createConsistentBackup(client) {
+	const databaseFile = (await getRows(client, "PRAGMA database_list")).find((database) => database.name === "main")?.file;
+	if (typeof databaseFile !== "string" || !databaseFile) throw new Error("No se pudo determinar la ruta SQLite para crear una copia previa a la migración monetaria.");
+	const backupPath = path$1.join(path$1.dirname(databaseFile), `${path$1.basename(databaseFile)}.pre-money-${Date.now()}.sqlite3`);
+	if (fs$1.existsSync(backupPath)) throw new Error("Ya existe la ruta de respaldo previa a la migración monetaria.");
+	const escapedPath = backupPath.replaceAll("'", "''");
+	await client.$executeRawUnsafe(`VACUUM INTO '${escapedPath}'`);
+	return backupPath;
+}
+async function migrateExactMoneyColumns(client, migrationSql, createBackup = createConsistentBackup) {
+	if ((await getRows(client, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '__app_migrations'`)).length > 0) {
+		if ((await getRows(client, `SELECT version FROM "__app_migrations" WHERE version = '${migrationVersion}'`)).length > 0) return { applied: false };
+	}
+	const columnTypes = await getColumnTypes(client);
+	const expectedColumns = moneyFields.map((field) => `${field.table}.${field.column}`);
+	const missingColumns = expectedColumns.filter((column) => !columnTypes.has(column));
+	if (missingColumns.length > 0) throw new Error(`La base no tiene todas las columnas requeridas para C-17: ${missingColumns.join(", ")}.`);
+	const legacyColumns = expectedColumns.filter((column) => /^(REAL|FLOAT|DOUBLE)/.test(columnTypes.get(column) ?? ""));
+	const exactColumns = expectedColumns.filter((column) => /^(INTEGER|BIGINT)/.test(columnTypes.get(column) ?? ""));
+	if (legacyColumns.length === 0 && exactColumns.length === expectedColumns.length) {
+		await client.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "__app_migrations" ("version" TEXT NOT NULL PRIMARY KEY, "applied_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+		await client.$executeRawUnsafe(`INSERT OR IGNORE INTO "__app_migrations" ("version") VALUES ('${migrationVersion}')`);
+		return { applied: false };
+	}
+	if (legacyColumns.length !== expectedColumns.length) throw new Error("La base tiene tipos monetarios mixtos o no reconocidos; C-17 no modificó los datos.");
+	const validation = await validateLegacyData(client);
+	const backupPath = await createBackup(client);
+	const statements = splitSqlStatements$1(migrationSql);
+	if (statements.length === 0) throw new Error("La migración C-17 no contiene sentencias SQL.");
+	let transactionStarted = false;
+	await client.$executeRawUnsafe("PRAGMA foreign_keys = OFF");
+	try {
+		await client.$executeRawUnsafe("BEGIN IMMEDIATE");
+		transactionStarted = true;
+		for (const statement of statements) {
+			const insertTarget = /^INSERT INTO "([^"]+)"/i.exec(statement)?.[1];
+			const sourceTable = insertTarget ? migrationTables.get(insertTarget) : void 0;
+			if (insertTarget && sourceTable) {
+				await copyTableWithExactMoney(client, insertTarget, sourceTable);
+				continue;
+			}
+			await client.$executeRawUnsafe(statement);
+		}
+		const foreignKeyViolations = await getRows(client, "PRAGMA foreign_key_check");
+		if (foreignKeyViolations.length > 0) throw new Error(`La migración produciría ${foreignKeyViolations.length} relaciones inválidas.`);
+		const updatedTypes = await getColumnTypes(client);
+		const invalidColumns = expectedColumns.filter((column) => !/^INTEGER$/.test(updatedTypes.get(column) ?? ""));
+		if (invalidColumns.length > 0) throw new Error(`La migración no convirtió estas columnas a INTEGER: ${invalidColumns.join(", ")}.`);
+		for (const table of tableNames) {
+			const rows = await getRows(client, `SELECT COUNT(*) AS count FROM ${quoteIdentifier(table)}`);
+			if (Number(rows[0]?.count ?? 0) !== validation.rowCounts.get(table)) throw new Error(`Cambió el número de filas de ${table} durante la conversión.`);
+		}
+		await client.$executeRawUnsafe("COMMIT");
+		transactionStarted = false;
+		return {
+			applied: true,
+			backupPath,
+			roundedValues: validation.roundedValues
+		};
+	} catch (error) {
+		if (transactionStarted) await client.$executeRawUnsafe("ROLLBACK");
+		throw error;
+	} finally {
+		await client.$executeRawUnsafe("PRAGMA foreign_keys = ON");
+	}
+}
+//#endregion
 //#region src/backend/utils/migrationRunner.ts
+var exactMoneyMigrationName = "20261222140000_exact_money";
 /**
 * Split a SQL script into individual statements.
 * Handles multi-line CREATE TABLE, comments, and trailing semicolons.
@@ -4802,6 +5470,16 @@ function findSchemaSql() {
 	for (const candidate of candidates) if (fs.existsSync(candidate)) return candidate;
 	return null;
 }
+function findExactMoneyMigrationSql() {
+	const candidates = [];
+	if (app.isPackaged) candidates.push(path.join(process.resourcesPath, "prisma", "migrations", exactMoneyMigrationName, "migration.sql"));
+	try {
+		const currentDir = path.dirname(fileURLToPath(import.meta.url));
+		candidates.push(path.join(currentDir, "..", "..", "..", "prisma", "migrations", exactMoneyMigrationName, "migration.sql"));
+		candidates.push(path.join(process.cwd(), "prisma", "migrations", exactMoneyMigrationName, "migration.sql"));
+	} catch {}
+	return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
+}
 /**
 * Check if the database appears to have been initialized
 * by checking for the existence of core tables.
@@ -4819,9 +5497,27 @@ async function isDatabaseInitialized(prisma) {
 * Creates all tables, indexes, and constraints from schema.sql.
 */
 async function runMigrations(prisma) {
-	if (await isDatabaseInitialized(prisma)) {
-		logger.info("Database already initialized, skipping.");
-		return { applied: false };
+	if (await isDatabaseInitialized(prisma)) try {
+		let applied = await addDiscountExpiryColumn(prisma);
+		if (applied) logger.info("Applied discount expiration migration");
+		const migrationPath = findExactMoneyMigrationSql();
+		if (!migrationPath) throw new Error("Exact-money migration SQL not found");
+		const moneyMigration = await migrateExactMoneyColumns(prisma, fs.readFileSync(migrationPath, "utf-8"));
+		if (moneyMigration.applied) {
+			applied = true;
+			logger.info({
+				backupPath: moneyMigration.backupPath,
+				roundedValues: moneyMigration.roundedValues
+			}, "Applied exact-money migration");
+		}
+		return { applied };
+	} catch (err) {
+		const msg = `Incremental migration failed: ${err.message || err}`;
+		logger.error(msg);
+		return {
+			applied: false,
+			error: msg
+		};
 	}
 	const schemaPath = findSchemaSql();
 	if (!schemaPath) {

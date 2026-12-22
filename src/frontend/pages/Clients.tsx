@@ -3,8 +3,11 @@ import DataTable from '../components/ui/DataTable.tsx';
 import { UserPlus, RefreshCw, Pencil, Trash2 } from 'lucide-react';
 import { useToast } from '../hooks/useToast.ts';
 import Modal from '../components/ui/Modal.tsx';
+import { useAuthStore } from '../store/useStore.ts';
 
 export default function Clients() {
+  const { user } = useAuthStore();
+  const isAdmin = user?.role === 'ADMIN';
   const [clients, setClients] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -153,13 +156,15 @@ export default function Clients() {
                 >
                   <Pencil className="w-4 h-4" />
                 </button>
-                <button
-                  onClick={() => handleDeleteClick(c.id, c.name)}
-                  className="p-2 hover:bg-red-400/10 rounded-lg text-red-400 transition-colors"
-                  title="Eliminar"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {isAdmin && (
+                  <button
+                    onClick={() => handleDeleteClick(c.id, c.name)}
+                    className="p-2 hover:bg-red-400/10 rounded-lg text-red-400 transition-colors"
+                    title="Eliminar"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             ),
           },
@@ -267,7 +272,7 @@ export default function Clients() {
 
       {/* Modal de Confirmación para Eliminar */}
       <Modal
-        isOpen={isDeleteModalOpen}
+        isOpen={isAdmin && isDeleteModalOpen}
         onClose={() => setIsDeleteModalOpen(false)}
         title="Confirmar Eliminación"
         width="450px"

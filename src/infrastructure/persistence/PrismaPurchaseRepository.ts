@@ -2,6 +2,8 @@ import type { PrismaClient } from '@prisma/client';
 import { IPurchaseRepository } from '../../domain/ports/IPurchaseRepository.js';
 import { Purchase } from '../../domain/models.js';
 import { CreatePurchaseDTO } from '../../domain/dtos.js';
+import { fromPrismaMoney } from './moneyMappers.js';
+import { toMinorUnits } from '../../shared/moneyCodec.js';
 
 export class PrismaPurchaseRepository implements IPurchaseRepository {
   constructor(private prisma: PrismaClient) {}
@@ -11,7 +13,7 @@ export class PrismaPurchaseRepository implements IPurchaseRepository {
     if (supplierId) where.supplier_id = supplierId;
     if (status) where.status = status;
 
-    return this.prisma.purchase.findMany({
+    const purchases = await this.prisma.purchase.findMany({
       where,
       include: {
         supplier: { select: { id: true, name: true, ruc: true } },
@@ -20,7 +22,8 @@ export class PrismaPurchaseRepository implements IPurchaseRepository {
         },
       },
       orderBy: { created_at: 'desc' },
-    }) as unknown as Purchase[];
+    });
+    return fromPrismaMoney(purchases) as unknown as Purchase[];
   }
 
   async findById(id: number): Promise<Purchase | null> {
@@ -31,15 +34,16 @@ export class PrismaPurchaseRepository implements IPurchaseRepository {
         items: { include: { product: true } },
       },
     });
-    return purchase as unknown as Purchase | null;
+    return fromPrismaMoney(purchase) as unknown as Purchase | null;
   }
 
   async create(data: CreatePurchaseDTO): Promise<Purchase> {
     const totalAmount = data.items.reduce(
-      (sum, item) => sum + item.quantity * item.unit_cost, 0,
+      (sum, item) => sum + toMinorUnits(item.unit_cost) * BigInt(item.quantity),
+      0n,
     );
 
-    return this.prisma.purchase.create({
+    const purchase = await this.prisma.purchase.create({
       data: {
         supplier_id: data.supplier_id,
         total_amount: totalAmount,
@@ -49,7 +53,7 @@ export class PrismaPurchaseRepository implements IPurchaseRepository {
           create: data.items.map((item) => ({
             product_id: item.product_id,
             quantity: item.quantity,
-            unit_cost: item.unit_cost,
+            unit_cost: toMinorUnits(item.unit_cost),
           })),
         },
       },
@@ -57,7 +61,8 @@ export class PrismaPurchaseRepository implements IPurchaseRepository {
         supplier: true,
         items: { include: { product: true } },
       },
-    }) as unknown as Purchase;
+    });
+    return fromPrismaMoney(purchase) as unknown as Purchase;
   }
 
   async receive(purchaseId: number): Promise<void> {

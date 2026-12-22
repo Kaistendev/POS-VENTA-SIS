@@ -3,6 +3,8 @@ import { IProductRepository } from '../../domain/ports/IProductRepository.js';
 import { Product, ProductWithRelations } from '../../domain/models.js';
 import { CreateProductDTO, UpdateProductDTO, StockMovementDTO } from '../../domain/dtos.js';
 import { BusinessRuleError } from '../../shared/errors.js';
+import { fromPrismaMoney, toPrismaMoney } from './moneyMappers.js';
+import { toMinorUnits } from '../../shared/moneyCodec.js';
 
 export class PrismaProductRepository implements IProductRepository {
   constructor(private prisma: PrismaClient) {}
@@ -20,7 +22,7 @@ export class PrismaProductRepository implements IProductRepository {
 
     if (categoryId) where.category_id = categoryId;
 
-    return this.prisma.product.findMany({
+    const products = await this.prisma.product.findMany({
       where,
       select: {
         id: true, sku: true, name: true, description: true,
@@ -30,7 +32,8 @@ export class PrismaProductRepository implements IProductRepository {
         supplier: { select: { id: true, name: true } },
       },
       orderBy: { created_at: 'desc' },
-    }) as unknown as Product[];
+    });
+    return fromPrismaMoney(products) as unknown as Product[];
   }
 
   async findById(id: number): Promise<ProductWithRelations | null> {
@@ -38,45 +41,50 @@ export class PrismaProductRepository implements IProductRepository {
       where: { id },
       include: { category: true, supplier: true },
     });
-    return product as unknown as ProductWithRelations | null;
+    return fromPrismaMoney(product) as unknown as ProductWithRelations | null;
   }
 
   async findByIds(ids: number[]): Promise<Product[]> {
-    return this.prisma.product.findMany({
+    const products = await this.prisma.product.findMany({
       where: { id: { in: ids } },
-    }) as unknown as Product[];
+    });
+    return fromPrismaMoney(products) as unknown as Product[];
   }
 
   async findBySku(sku: string): Promise<Product | null> {
-    return this.prisma.product.findUnique({ where: { sku } }) as unknown as Product | null;
+    const product = await this.prisma.product.findUnique({ where: { sku } });
+    return fromPrismaMoney(product) as unknown as Product | null;
   }
 
   async findLowStock(): Promise<ProductWithRelations[]> {
-    return this.prisma.product.findMany({
+    const products = await this.prisma.product.findMany({
       where: { stock: { lte: this.prisma.product.fields.min_stock } },
       include: { category: true },
       orderBy: { stock: 'asc' },
-    }) as unknown as ProductWithRelations[];
+    });
+    return fromPrismaMoney(products) as unknown as ProductWithRelations[];
   }
 
   async create(data: CreateProductDTO): Promise<Product> {
     const initialStock = data.stock || 0;
-    return this.prisma.product.create({
+    const product = await this.prisma.product.create({
       data: {
         sku: data.sku, name: data.name,
-        price_sale: data.price_sale, price_purchase: data.price_purchase,
+        price_sale: toMinorUnits(data.price_sale), price_purchase: toMinorUnits(data.price_purchase),
         description: data.description, category_id: data.category_id,
         supplier_id: data.supplier_id, min_stock: data.min_stock,
         stock: initialStock,
       },
-    }) as unknown as Product;
+    });
+    return fromPrismaMoney(product) as unknown as Product;
   }
 
   async update(id: number, data: UpdateProductDTO): Promise<ProductWithRelations> {
-    return this.prisma.product.update({
-      where: { id }, data,
+    const product = await this.prisma.product.update({
+      where: { id }, data: toPrismaMoney(data),
       include: { category: true, supplier: true },
-    }) as unknown as ProductWithRelations;
+    });
+    return fromPrismaMoney(product) as unknown as ProductWithRelations;
   }
 
   async delete(id: number): Promise<void> {

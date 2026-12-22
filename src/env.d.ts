@@ -44,8 +44,8 @@ interface Window {
     getAllRegisters: (startDate?: Date, endDate?: Date) => Promise<(import('./domain/models').CashRegister & { _count?: { sales: number } })[]>;
     getRegisterDetails: (id: number) => Promise<import('./domain/models').CashRegisterWithSales>;
     getDailySummary: (registerId: number) => Promise<unknown>;
-    openRegister: (amount: number, userId?: number) => Promise<IpcResponse<{ id: number }>>;
-    closeRegister: (id: number, amount: number, userId?: number) => Promise<IpcResponse<{
+    openRegister: (amount: number) => Promise<IpcResponse<{ id: number }>>;
+    closeRegister: (id: number, amount: number) => Promise<IpcResponse<{
       registerId: number;
       openingAmount: number;
       totalSales: number;
@@ -59,27 +59,27 @@ interface Window {
     // Clients
     getAllClients: (search?: string) => Promise<import('./domain/models').Client[]>;
     getClientById: (id: number) => Promise<import('./domain/models').Client>;
-    createClient: (clientData: import('./domain/dtos').CreateClientDTO, userId?: number) => Promise<IpcResponse<{ id: number }>>;
-    updateClient: (id: number, clientData: import('./domain/dtos').UpdateClientDTO, userId?: number) => Promise<IpcResponse<{ client: import('./domain/models').Client }>>;
-    deleteClient: (id: number, userId?: number) => Promise<{ success: boolean }>;
+    createClient: (clientData: import('./domain/dtos').CreateClientDTO) => Promise<IpcResponse<{ id: number }>>;
+    updateClient: (id: number, clientData: import('./domain/dtos').UpdateClientDTO) => Promise<IpcResponse<{ client: import('./domain/models').Client }>>;
+    deleteClient: (id: number) => Promise<{ success: boolean }>;
 
     // Products
     getAllProducts: (search?: string, categoryId?: number) => Promise<import('./domain/models').Product[]>;
     getProductById: (id: number) => Promise<import('./domain/models').ProductWithRelations>;
     getLowStockProducts: () => Promise<import('./domain/models').ProductWithRelations[]>;
-    createProduct: (productData: import('./domain/dtos').CreateProductDTO, userId?: number) => Promise<IpcResponse<{ id: number }>>;
-    updateProduct: (id: number, productData: import('./domain/dtos').UpdateProductDTO, userId?: number) => Promise<IpcResponse<{ product: import('./domain/models').ProductWithRelations }>>;
-    deleteProduct: (id: number, userId?: number) => Promise<{ success: boolean }>;
-    addProductStock: (productId: number, quantity: number, userId?: number, reason?: string) => Promise<{ success: boolean }>;
-    removeProductStock: (productId: number, quantity: number, userId?: number, reason?: string) => Promise<{ success: boolean }>;
+    createProduct: (productData: import('./domain/dtos').CreateProductDTO) => Promise<IpcResponse<{ id: number }>>;
+    updateProduct: (id: number, productData: import('./domain/dtos').UpdateProductDTO) => Promise<IpcResponse<{ product: import('./domain/models').ProductWithRelations }>>;
+    deleteProduct: (id: number) => Promise<{ success: boolean }>;
+    addProductStock: (productId: number, quantity: number, reason?: string) => Promise<{ success: boolean }>;
+    removeProductStock: (productId: number, quantity: number, reason?: string) => Promise<{ success: boolean }>;
     getProductMovements: (productId: number, limit?: number) => Promise<import('./domain/models').InventoryMovement[]>;
 
     // Categories
     getAllCategories: (search?: string) => Promise<import('./domain/models').Category[]>;
     getCategoryById: (id: number) => Promise<import('./domain/models').CategoryWithProducts>;
-    createCategory: (categoryData: import('./domain/dtos').CreateCategoryDTO, userId?: number) => Promise<IpcResponse<import('./domain/models').Category>>;
-    updateCategory: (id: number, categoryData: import('./domain/dtos').UpdateCategoryDTO, userId?: number) => Promise<{ success: boolean; data: import('./domain/models').Category }>;
-    deleteCategory: (id: number, userId?: number) => Promise<{ success: boolean }>;
+    createCategory: (categoryData: import('./domain/dtos').CreateCategoryDTO) => Promise<IpcResponse<import('./domain/models').Category>>;
+    updateCategory: (id: number, categoryData: import('./domain/dtos').UpdateCategoryDTO) => Promise<{ success: boolean; data: import('./domain/models').Category }>;
+    deleteCategory: (id: number) => Promise<{ success: boolean }>;
 
     // Sales
     getAllSales: (startDate?: Date, endDate?: Date, clientId?: number, cashRegisterId?: number) => Promise<import('./domain/models').Sale[]>;
@@ -87,30 +87,30 @@ interface Window {
     getLastSale: () => Promise<import('./domain/models').SaleWithItems | null>;
     getSalesStats: (startDate?: Date, endDate?: Date) => Promise<import('./domain/dtos').SalesStatsDTO>;
     getSaleDetails: (saleId: number) => Promise<import('./domain/models').SaleWithItems>;
-    registerSale: (saleData: Record<string, unknown>, itemsData: Record<string, unknown>[], userId?: number) => Promise<IpcResponse<{ id: number }>>;
-    cancelSale: (saleId: number, userId?: number) => Promise<{ success: boolean }>;
+    registerSale: (saleData: Record<string, unknown>, itemsData: Record<string, unknown>[]) => Promise<IpcResponse<{ id: number }>>;
+    cancelSale: (saleId: number) => Promise<{ success: boolean }>;
 
     // Users
     getAllUsers: () => Promise<import('./domain/models').User[]>;
     getUserById: (id: number) => Promise<import('./domain/models').User>;
-    createUser: (userData: import('./domain/dtos').CreateUserDTO & { password: string }, createdBy?: number) => Promise<{ success: true; user: import('./domain/models').User } | { success: false; message: string }>;
-    updateUser: (id: number, userData: import('./domain/dtos').UpdateUserDTO, updatedBy?: number) => Promise<{ success: true; user: import('./domain/models').User } | { success: false; message: string }>;
-    deleteUser: (id: number, deletedBy?: number) => Promise<import('./domain/models').User>;
-    changePassword: (userId: number, newPassword: string, changedBy?: number) => Promise<{ success: boolean }>;
+    createUser: (userData: import('./domain/dtos').CreateUserDTO & { password: string }) => Promise<{ success: true; user: import('./domain/models').User } | { success: false; message: string }>;
+    updateUser: (id: number, userData: import('./domain/dtos').UpdateUserDTO) => Promise<{ success: true; user: import('./domain/models').User } | { success: false; message: string }>;
+    deleteUser: (id: number) => Promise<import('./domain/models').User>;
+    changePassword: (userId: number, newPassword: string) => Promise<{ success: boolean }>;
 
     // Suppliers
     getAllSuppliers: (search?: string) => Promise<(import('./domain/models').Supplier & { _count?: { products: number; purchases: number } })[]>;
     getSupplierById: (id: number) => Promise<import('./domain/models').SupplierWithRelations>;
-    createSupplier: (data: import('./domain/dtos').CreateSupplierDTO, userId?: number) => Promise<{ success: true; supplier: import('./domain/models').Supplier } | { success: false; message: string }>;
-    updateSupplier: (id: number, data: import('./domain/dtos').UpdateSupplierDTO, userId?: number) => Promise<{ success: true; supplier: import('./domain/models').Supplier } | { success: false; message: string }>;
-    deleteSupplier: (id: number, userId?: number) => Promise<{ success: boolean }>;
+    createSupplier: (data: import('./domain/dtos').CreateSupplierDTO) => Promise<{ success: true; supplier: import('./domain/models').Supplier } | { success: false; message: string }>;
+    updateSupplier: (id: number, data: import('./domain/dtos').UpdateSupplierDTO) => Promise<{ success: true; supplier: import('./domain/models').Supplier } | { success: false; message: string }>;
+    deleteSupplier: (id: number) => Promise<{ success: boolean }>;
 
     // Purchases
     getAllPurchases: (supplierId?: number, status?: string) => Promise<import('./domain/models').Purchase[]>;
     getPurchaseById: (id: number) => Promise<import('./domain/models').Purchase>;
-    createPurchase: (data: import('./domain/dtos').CreatePurchaseDTO, userId?: number) => Promise<{ success: true; purchase: import('./domain/models').Purchase } | { success: false; message: string }>;
-    receivePurchase: (purchaseId: number, userId?: number) => Promise<{ success: boolean }>;
-    cancelPurchase: (purchaseId: number, userId?: number) => Promise<{ success: boolean }>;
+    createPurchase: (data: import('./domain/dtos').CreatePurchaseDTO) => Promise<{ success: true; purchase: import('./domain/models').Purchase } | { success: false; message: string }>;
+    receivePurchase: (purchaseId: number) => Promise<{ success: boolean }>;
+    cancelPurchase: (purchaseId: number) => Promise<{ success: boolean }>;
     updatePurchasePaymentStatus: (purchaseId: number, paymentStatus: string) => Promise<{ success: boolean }>;
 
     // Inventory Movements

@@ -23,12 +23,11 @@ export class Percentage {
   }
 
   of(amount: number): number {
-    return (amount * this._value) / 100;
+    return Money.create(amount).multiply(this.decimal).value;
   }
 
   apply(amount: Money): Money {
-    const result = Math.round(amount.cents * this.decimal);
-    return Money.fromCents(result);
+    return amount.multiply(this.decimal);
   }
 
   addTo(amount: Money): Money {

@@ -23,8 +23,7 @@ export class TaxRate {
   }
 
   apply(amount: Money): Money {
-    const taxAmount = Math.round(amount.cents * this.decimal);
-    return Money.fromCents(taxAmount);
+    return amount.multiply(this.decimal);
   }
 
   totalWithTax(amount: Money): Money {

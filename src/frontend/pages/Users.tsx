@@ -133,18 +133,12 @@ export default function Users() {
         return;
       }
 
-      const userId = currentUser?.id;
-      if (!userId) {
-        toastError('No hay usuario conectado');
-        return;
-      }
-
       let result;
       if (selectedUser) {
         const updateData: any = { username: formData.username, role: formData.role };
-        result = await window.api.updateUser(selectedUser.id, updateData, userId);
+        result = await window.api.updateUser(selectedUser.id, updateData);
       } else {
-        result = await window.api.createUser(formData, userId);
+        result = await window.api.createUser(formData);
       }
 
       if (result.success) {
@@ -175,13 +169,7 @@ export default function Users() {
     }
 
     try {
-      const userId = currentUser?.id;
-      if (!userId) {
-        toastError('No hay usuario conectado');
-        return;
-      }
-
-      const result = await window.api.changePassword(selectedUser.id, passwordData.newPassword, userId);
+      const result = await window.api.changePassword(selectedUser.id, passwordData.newPassword);
 
       if (result.success) {
         success('Contraseña cambiada correctamente');
@@ -203,13 +191,7 @@ export default function Users() {
     if (!deleteTarget) return;
     
     try {
-      const userId = currentUser?.id;
-      if (!userId) {
-        toastError('No hay usuario conectado');
-        return;
-      }
-
-      const result = await window.api.deleteUser(deleteTarget.id, userId);
+      const result = await window.api.deleteUser(deleteTarget.id);
       if (result.success) {
         success('Usuario eliminado');
         setIsDeleteModalOpen(false);

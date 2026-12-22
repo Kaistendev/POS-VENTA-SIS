@@ -4,6 +4,9 @@ import { Sale, SaleWithItems } from '../../domain/models.js';
 import { RegisterSaleDTO, SaleFilterDTO, SalesStatsDTO } from '../../domain/dtos.js';
 import { buildDateFilter } from '../../shared/helpers.js';
 import { BusinessRuleError } from '../../shared/errors.js';
+import { fromPrismaMoney, toPrismaMoney } from './moneyMappers.js';
+import { fromMinorUnits, toMinorUnits } from '../../shared/moneyCodec.js';
+import { Money } from '../../domain/value-objects/Money.js';
 
 export class PrismaSaleRepository implements ISaleRepository {
   constructor(private prisma: PrismaClient) {}
@@ -14,7 +17,7 @@ export class PrismaSaleRepository implements ISaleRepository {
     if (filter?.clientId) where.client_id = filter.clientId;
     if (filter?.cashRegisterId) where.cash_register_id = filter.cashRegisterId;
 
-    return this.prisma.sale.findMany({
+    const sales = await this.prisma.sale.findMany({
       where,
       select: {
         id: true, total: true, subtotal: true, tax_amount: true, payment_method: true,
@@ -24,7 +27,8 @@ export class PrismaSaleRepository implements ISaleRepository {
         _count: { select: { items: true } },
       },
       orderBy: { created_at: 'desc' },
-    }) as unknown as Sale[];
+    });
+    return fromPrismaMoney(sales) as unknown as Sale[];
   }
 
   async findById(id: number): Promise<SaleWithItems | null> {
@@ -36,7 +40,7 @@ export class PrismaSaleRepository implements ISaleRepository {
         cash_register: true,
       },
     });
-    return sale as unknown as SaleWithItems | null;
+    return fromPrismaMoney(sale) as unknown as SaleWithItems | null;
   }
 
   async findToday(): Promise<Sale[]> {
@@ -45,11 +49,12 @@ export class PrismaSaleRepository implements ISaleRepository {
     const endOfDay = new Date();
     endOfDay.setHours(23, 59, 59, 999);
 
-    return this.prisma.sale.findMany({
+    const sales = await this.prisma.sale.findMany({
       where: { created_at: { gte: startOfDay, lte: endOfDay } },
       include: { client: true, cash_register: true },
       orderBy: { created_at: 'desc' },
-    }) as unknown as Sale[];
+    });
+    return fromPrismaMoney(sales) as unknown as Sale[];
   }
 
   async findLast(): Promise<SaleWithItems | null> {
@@ -57,7 +62,7 @@ export class PrismaSaleRepository implements ISaleRepository {
       orderBy: { created_at: 'desc' },
       include: { items: true },
     });
-    return sale as unknown as SaleWithItems | null;
+    return fromPrismaMoney(sale) as unknown as SaleWithItems | null;
   }
 
   async getStats(startDate?: Date, endDate?: Date): Promise<SalesStatsDTO> {
@@ -71,10 +76,13 @@ export class PrismaSaleRepository implements ISaleRepository {
       _avg: { total: true },
     });
 
+    const totalRevenue = stats._sum.total ?? 0n;
     return {
       totalSales: stats._count.id,
-      totalRevenue: stats._sum.total || 0,
-      averageSale: stats._avg.total || 0,
+      totalRevenue: fromMinorUnits(totalRevenue),
+      averageSale: stats._count.id > 0
+        ? Money.fromSignedCents(totalRevenue).multiply(1 / stats._count.id).toNumber()
+        : 0,
     };
   }
 
@@ -84,28 +92,28 @@ export class PrismaSaleRepository implements ISaleRepository {
         data: {
           cash_register_id: input.cash_register_id,
           client_id: input.client_id,
-          subtotal: input.subtotal,
-          tax_amount: input.tax_amount,
-          total: input.total,
-          discount_total: input.discount_total || 0,
+          subtotal: toMinorUnits(input.subtotal),
+          tax_amount: toMinorUnits(input.tax_amount),
+          total: toMinorUnits(input.total),
+          discount_total: toMinorUnits(input.discount_total || 0),
           payment_method: input.payment_method,
           exchange_rate: input.exchange_rate || 0,
         },
       });
 
       for (const item of input.items) {
+        const persistedItem = toPrismaMoney(item) as any;
         await tx.saleItem.create({
           data: {
             sale_id: sale.id,
             product_id: item.product_id,
             quantity: item.quantity,
-            unit_price: item.unit_price,
-            purchase_price: item.purchase_price,
+            ...persistedItem,
             discount_name: item.discount_name ?? null,
             discount_type: item.discount_type ?? null,
-            discount_value: item.discount_value ?? null,
-            discount_amount: item.discount_amount ?? 0,
-            final_unit_price: item.final_unit_price ?? null,
+            discount_value: persistedItem.discount_value ?? null,
+            discount_amount: persistedItem.discount_amount ?? 0n,
+            final_unit_price: persistedItem.final_unit_price ?? null,
           },
         });
 
@@ -129,7 +137,7 @@ export class PrismaSaleRepository implements ISaleRepository {
 
       await tx.cashRegister.update({
         where: { id: input.cash_register_id },
-        data: { total_sales: { increment: input.total } },
+        data: { total_sales: { increment: toMinorUnits(input.total) } },
       });
 
       return sale.id;

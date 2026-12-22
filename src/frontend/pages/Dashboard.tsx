@@ -2,11 +2,14 @@ import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { TrendingUp, Package, Users, DollarSign, AlertTriangle, ShoppingBag } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { Product } from '../../shared/types';
+import type { LowStockProduct } from '../../domain/models';
+import { useAuthStore } from '../store/useStore.ts';
 
 export default function Dashboard() {
+  const { user } = useAuthStore();
+  const isAdmin = user?.role === 'ADMIN';
   const [stats, setStats] = useState({ todayRevenue: 0, todayProfit: 0, todaySalesCount: 0, activeProducts: 0, totalClients: 0 });
-  const [lowStock, setLowStock] = useState<Product[]>([]);
+  const [lowStock, setLowStock] = useState<LowStockProduct[]>([]);
   const [chartData, setChartData] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -14,26 +17,29 @@ export default function Dashboard() {
     const loadDashboardData = async () => {
       if (window.api) {
         try {
-          const s = await window.api.getDashboardStats();
           const ls = await window.api.getLowStock();
-          const ws = await window.api.getWeeklySales();
-
-
-          setStats({
-            todayRevenue: Number(s?.todayRevenue ?? 0),
-            todayProfit: Number(s?.todayProfit ?? 0),
-            todaySalesCount: Number(s?.todaySalesCount ?? 0),
-            activeProducts: Number(s?.activeProducts ?? 0),
-            totalClients: Number(s?.totalClients ?? 0),
-          });
           setLowStock(ls || []);
 
-          // Formatear fechas para el gráfico (ej: 2024-04-09 -> 09 Abr)
-          const formattedChart = (ws || []).map(d => ({
-            name: new Date(d.date).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' }),
-            total: d.total
-          }));
-          setChartData(formattedChart);
+          if (isAdmin) {
+            const [s, ws] = await Promise.all([
+              window.api.getDashboardStats(),
+              window.api.getWeeklySales(),
+            ]);
+
+            setStats({
+              todayRevenue: Number(s?.todayRevenue ?? 0),
+              todayProfit: Number(s?.todayProfit ?? 0),
+              todaySalesCount: Number(s?.todaySalesCount ?? 0),
+              activeProducts: Number(s?.activeProducts ?? 0),
+              totalClients: Number(s?.totalClients ?? 0),
+            });
+
+            const formattedChart = (ws || []).map(d => ({
+              name: new Date(d.date).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' }),
+              total: d.total
+            }));
+            setChartData(formattedChart);
+          }
         } catch (error) {
           console.error("[Dashboard] Error loading data:", error);
         }
@@ -41,19 +47,19 @@ export default function Dashboard() {
       setLoading(false);
     };
     loadDashboardData();
-  }, []);
+  }, [isAdmin]);
 
 
 
   if (loading) return <div className="text-white p-10 flex items-center justify-center h-full">Cargando dashboard dinámico...</div>;
 
-  const statCards = [
+  const statCards = isAdmin ? [
     { title: 'Ingresos de Hoy', value: `$${stats.todayRevenue.toFixed(2)}`, icon: DollarSign, color: 'text-green-400', bg: 'bg-green-400/10' },
     { title: 'Ganancia de Hoy', value: `$${stats.todayProfit.toFixed(2)}`, icon: TrendingUp, color: 'text-emerald-400', bg: 'bg-emerald-400/10' },
     { title: 'Ventas de Hoy', value: String(stats.todaySalesCount), icon: ShoppingBag, color: 'text-blue-400', bg: 'bg-blue-400/10' },
     { title: 'Productos con Stock', value: String(stats.activeProducts), icon: Package, color: 'text-purple-400', bg: 'bg-purple-400/10' },
     { title: 'Clientes Totales', value: String(stats.totalClients), icon: Users, color: 'text-orange-400', bg: 'bg-orange-400/10' },
-  ];
+  ] : [];
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
@@ -61,7 +67,7 @@ export default function Dashboard() {
         <h2 className="text-3xl font-bold tracking-tight text-white m-0">Resumen de Negocio</h2>
       </div>
 
-      <div className="grid gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+      {isAdmin && <div className="grid gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {statCards.map((stat, idx) => {
           const Icon = stat.icon;
           return (
@@ -74,11 +80,11 @@ export default function Dashboard() {
             </motion.div>
           );
         })}
-      </div>
+      </div>}
 
-      <div className="grid gap-6 grid-cols-1 lg:grid-cols-3">
+      <div className={`grid gap-6 grid-cols-1 ${isAdmin ? 'lg:grid-cols-3' : ''}`}>
         {/* Gráfico de Ventas */}
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.4 }} className="lg:col-span-2 p-6 rounded-2xl glass-panel border border-white/5">
+        {isAdmin && <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.4 }} className="lg:col-span-2 p-6 rounded-2xl glass-panel border border-white/5">
           <h3 className="text-white font-bold mb-6 flex items-center"><TrendingUp className="w-5 h-5 mr-2 text-primary" /> Tendencia de Ventas (7 días)</h3>
           <div className="h-[300px] w-full min-h-[300px]">
             <ResponsiveContainer width="99%" height={300}>
@@ -97,7 +103,7 @@ export default function Dashboard() {
               </AreaChart>
             </ResponsiveContainer>
           </div>
-        </motion.div>
+        </motion.div>}
 
         {/* Stock Crítico */}
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.5 }} className="p-6 rounded-2xl glass-panel border border-white/5">

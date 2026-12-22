@@ -30,7 +30,7 @@ function createMockDashboardService(): DashboardService {
     } as DashboardStats),
     getWeeklySales: vi.fn(),
     getLowStockProducts: vi.fn(),
-    getSalesByPaymentMethod: vi.fn(),
+    getSalesByPaymentMethod: vi.fn().mockResolvedValue([]),
     getTopProducts: vi.fn().mockResolvedValue([
       { product_id: 1, product_name: 'Prod A', product_sku: 'SKU-001', category: 'Cat1', total_quantity: 50, avg_price: 25, times_sold: 30 },
     ]),

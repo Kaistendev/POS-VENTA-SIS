@@ -12,6 +12,9 @@ import {
   CashRegisterSummary,
   InventoryMetrics,
 } from '../../domain/models.js';
+import { fromPrismaMoney } from './moneyMappers.js';
+import { fromMinorUnits } from '../../shared/moneyCodec.js';
+import { Money } from '../../domain/value-objects/Money.js';
 
 export class PrismaDashboardRepository implements IDashboardRepository {
   constructor(private readonly prisma: PrismaClient) {}
@@ -42,12 +45,14 @@ export class PrismaDashboardRepository implements IDashboardRepository {
       },
     });
 
-    const totalProfit = salesWithItems.reduce((acc, sale) => {
+    const totalProfitCents = salesWithItems.reduce((acc, sale) => {
       const saleProfit = sale.items.reduce((itemAcc, item) => {
-        return itemAcc + item.quantity * (item.unit_price - item.purchase_price);
-      }, 0);
+        return itemAcc + BigInt(item.quantity) * (item.unit_price - item.purchase_price);
+      }, 0n);
       return acc + saleProfit;
-    }, 0);
+    }, 0n);
+    const totalProfit = fromMinorUnits(totalProfitCents);
+    const totalRevenue = fromMinorUnits(revenueResult._sum.total ?? 0n);
 
     const activeProducts = await this.prisma.product.count({
       where: { stock: { gt: 0 } },
@@ -60,16 +65,18 @@ export class PrismaDashboardRepository implements IDashboardRepository {
     });
 
     return {
-      todayRevenue: revenueResult._sum.total || 0,
+      todayRevenue: totalRevenue,
       todayProfit: totalProfit,
       todaySalesCount: salesCount,
-      totalRevenue: revenueResult._sum.total || 0,
+      totalRevenue,
       totalProfit,
       totalSales: salesCount,
       activeProducts,
       totalClients,
       lowStockProducts: lowStockCount,
-      averageSale: salesCount > 0 ? (revenueResult._sum.total || 0) / salesCount : 0,
+      averageSale: salesCount > 0
+        ? Money.fromSignedCents(revenueResult._sum.total ?? 0n).multiply(1 / salesCount).toNumber()
+        : 0,
     };
   }
 
@@ -83,15 +90,19 @@ export class PrismaDashboardRepository implements IDashboardRepository {
       orderBy: { created_at: 'asc' },
     });
 
-    const groupedByDate = sales.reduce<Record<string, WeeklySalesEntry>>((acc, sale) => {
+    const groupedByDate = sales.reduce<Record<string, { date: string; totalCents: bigint; count: number }>>((acc, sale) => {
       const date = sale.created_at.toISOString().split('T')[0];
-      if (!acc[date]) acc[date] = { date, total: 0, count: 0 };
-      acc[date].total += sale.total;
+      if (!acc[date]) acc[date] = { date, totalCents: 0n, count: 0 };
+      acc[date].totalCents += sale.total;
       acc[date].count += 1;
       return acc;
     }, {});
 
-    return Object.values(groupedByDate);
+    return Object.values(groupedByDate).map(({ date, totalCents, count }) => ({
+      date,
+      total: fromMinorUnits(totalCents),
+      count,
+    }));
   }
 
   async getLowStockProducts(limit: number = 10): Promise<LowStockProduct[]> {
@@ -118,13 +129,19 @@ export class PrismaDashboardRepository implements IDashboardRepository {
     const where: Record<string, unknown> = {};
     Object.assign(where, buildDateFilter('created_at', startDate, endDate));
 
-    return this.prisma.sale.groupBy({
+    const sales = await this.prisma.sale.groupBy({
       by: ['payment_method'],
       where: where as any,
       _count: { id: true },
       _sum: { total: true },
       _avg: { total: true },
-    }) as any;
+    });
+    return sales.map((sale) => ({
+      ...sale,
+      payment_method: sale.payment_method ?? 'UNKNOWN',
+      _sum: { total: sale._sum.total === null ? null : fromMinorUnits(sale._sum.total) },
+      _avg: { total: sale._avg.total === null ? null : Number(sale._avg.total) / 100 },
+    }));
   }
 
   async getTopProducts(limit: number = 10, startDate?: Date, endDate?: Date): Promise<TopProductEntry[]> {
@@ -155,7 +172,7 @@ export class PrismaDashboardRepository implements IDashboardRepository {
         product_sku: product?.sku || 'Unknown',
         category: product?.category?.name || 'Sin categoría',
         total_quantity: item._sum.quantity || 0,
-        avg_price: item._avg.unit_price || 0,
+        avg_price: item._avg.unit_price === null ? 0 : Number(item._avg.unit_price) / 100,
         times_sold: item._count.id,
       };
     });
@@ -190,8 +207,8 @@ export class PrismaDashboardRepository implements IDashboardRepository {
         client_name: client?.name || 'Cliente Desconocido',
         client_dni: client?.dni || 'N/A',
         total_purchases: item._count.id,
-        total_spent: item._sum.total || 0,
-        avg_purchase: item._avg.total || 0,
+        total_spent: item._sum.total === null ? 0 : fromMinorUnits(item._sum.total),
+        avg_purchase: item._avg.total === null ? 0 : Number(item._avg.total) / 100,
       };
     });
   }
@@ -206,38 +223,38 @@ export class PrismaDashboardRepository implements IDashboardRepository {
     });
 
     const hours = Array.from({ length: 24 }, (_, i) => ({
-      hour: i, total: 0, count: 0,
+      hour: i, totalCents: 0n, count: 0,
     }));
 
     sales.forEach((sale) => {
       const hour = sale.created_at.getHours();
-      hours[hour].total += sale.total;
+      hours[hour].totalCents += sale.total;
       hours[hour].count += 1;
     });
 
-    return hours;
+    return hours.map(({ hour, totalCents, count }) => ({ hour, total: fromMinorUnits(totalCents), count }));
   }
 
   async getCashRegisterSummary(startDate?: Date, endDate?: Date): Promise<CashRegisterSummary> {
     const where: Record<string, unknown> = {};
     Object.assign(where, buildDateFilter('opened_at', startDate, endDate));
 
-    const registers = await this.prisma.cashRegister.findMany({
+    const registerRecords = await this.prisma.cashRegister.findMany({
       where: where as any,
       select: { id: true, opened_at: true, opening_amount: true, total_sales: true },
       orderBy: { opened_at: 'desc' },
     });
 
-    const summary = registers.reduce(
-      (acc, reg) => ({
-        totalRegisters: acc.totalRegisters + 1,
-        totalOpening: acc.totalOpening + Number(reg.opening_amount),
-        totalSales: acc.totalSales + Number(reg.total_sales),
-      }),
-      { totalRegisters: 0, totalOpening: 0, totalSales: 0 },
-    );
+    const summary = {
+      totalRegisters: registerRecords.length,
+      totalOpening: fromMinorUnits(registerRecords.reduce((sum, register) => sum + register.opening_amount, 0n)),
+      totalSales: fromMinorUnits(registerRecords.reduce((sum, register) => sum + register.total_sales, 0n)),
+    };
 
-    return { registers, summary };
+    return {
+      registers: fromPrismaMoney(registerRecords) as unknown as CashRegisterSummary['registers'],
+      summary,
+    };
   }
 
   async getInventoryMetrics(): Promise<InventoryMetrics> {
@@ -276,9 +293,11 @@ export class PrismaDashboardRepository implements IDashboardRepository {
       productsWithStock,
       productsWithoutStock,
       lowStockProducts,
-      totalPurchaseValue: inventoryValue._sum.price_purchase || 0,
-      totalSaleValue: inventorySaleValue._sum.price_sale || 0,
-      potentialProfit: (inventorySaleValue._sum.price_sale || 0) - (inventoryValue._sum.price_purchase || 0),
+      totalPurchaseValue: fromMinorUnits(inventoryValue._sum.price_purchase ?? 0n),
+      totalSaleValue: fromMinorUnits(inventorySaleValue._sum.price_sale ?? 0n),
+      potentialProfit: fromMinorUnits(
+        (inventorySaleValue._sum.price_sale ?? 0n) - (inventoryValue._sum.price_purchase ?? 0n),
+      ),
       recentMovements: recentMovements as any,
     };
   }

@@ -235,8 +235,8 @@ export default function Login({ onLogin }: LoginProps) {
               <div className="flex items-center gap-3 mb-8">
                 <button onClick={() => { setStep('forgot-username'); setError(''); }} className="text-[#64748b] hover:text-[#e2e8f0] transition-colors cursor-pointer"><ArrowLeft className="w-5 h-5" /></button>
                 <div>
-                  <h2 className="text-xl font-bold text-[#e2e8f0]">Pregunta de seguridad</h2>
-                  <p className="text-[#64748b] text-sm">Responde para verificar tu identidad</p>
+                  <h2 className="text-xl font-bold text-[#e2e8f0]">Verificación de identidad</h2>
+                  <p className="text-[#64748b] text-sm">Por privacidad, no mostraremos la pregunta configurada. Ingresa la respuesta que recuerdas.</p>
                 </div>
               </div>
               {error && <div className="mb-6 p-3 rounded-xl bg-red-500/15 border border-red-500/25 text-red-400 text-sm text-center">{error}</div>}
@@ -244,7 +244,7 @@ export default function Login({ onLogin }: LoginProps) {
                 <div className="p-4 rounded-xl bg-[#1a1a2e]/60 border border-[#2a2a45]/50">
                   <div className="flex items-center gap-2 mb-2">
                     <ShieldQuestion className="w-4 h-4 text-[#a78bfa]" />
-                    <span className="text-sm text-[#94a3b8]">Pregunta de seguridad</span>
+                    <span className="text-sm text-[#94a3b8]">Recuperación de cuenta</span>
                   </div>
                   <p className="text-[#e2e8f0] font-medium">{securityQuestion}</p>
                 </div>

@@ -2,6 +2,8 @@ import type { PrismaClient } from '@prisma/client';
 import { IDiscountRepository } from '../../domain/ports/IDiscountRepository.js';
 import { Discount, DiscountWithRelations } from '../../domain/models.js';
 import { CreateDiscountDTO, UpdateDiscountDTO } from '../../domain/dtos.js';
+import { fromPrismaMoney } from './moneyMappers.js';
+import { toMinorUnits, toScaledPercent } from '../../shared/moneyCodec.js';
 
 export class PrismaDiscountRepository implements IDiscountRepository {
   constructor(private prisma: PrismaClient) {}
@@ -10,11 +12,12 @@ export class PrismaDiscountRepository implements IDiscountRepository {
     const where: any = {};
     if (activeOnly) where.is_active = true;
 
-    return this.prisma.discount.findMany({
+    const discounts = await this.prisma.discount.findMany({
       where,
       include: { category: { select: { id: true, name: true } } },
       orderBy: { created_at: 'desc' },
-    }) as unknown as Discount[];
+    });
+    return fromPrismaMoney(discounts) as unknown as Discount[];
   }
 
   async findById(id: number): Promise<DiscountWithRelations | null> {
@@ -25,7 +28,7 @@ export class PrismaDiscountRepository implements IDiscountRepository {
         products: { include: { product: { select: { id: true, name: true, sku: true } } } },
       },
     });
-    return discount as unknown as DiscountWithRelations | null;
+    return fromPrismaMoney(discount) as unknown as DiscountWithRelations | null;
   }
 
   async findApplicableToProduct(productId: number, totalAmount?: number): Promise<Discount[]> {
@@ -43,16 +46,28 @@ export class PrismaDiscountRepository implements IDiscountRepository {
           { applicable_to: 'CATEGORY', category_id: product.category_id },
           { applicable_to: 'SPECIFIC', products: { some: { product_id: productId } } },
         ],
+        AND: [
+          {
+            OR: [
+              { expires_at: null },
+              { expires_at: { gt: new Date() } },
+            ],
+          },
+        ],
       },
     });
 
     if (totalAmount !== undefined) {
+      const minimumInMinorUnits = toMinorUnits(totalAmount);
       return discounts.filter(
-        (d) => d.min_purchase_amount === null || d.min_purchase_amount <= totalAmount,
-      ) as unknown as Discount[];
+        (d) => d.min_purchase_amount === null || (
+          (typeof d.min_purchase_amount === 'bigint' ? d.min_purchase_amount : toMinorUnits(d.min_purchase_amount))
+          <= minimumInMinorUnits
+        ),
+      ).map((discount) => fromPrismaMoney(discount)) as unknown as Discount[];
     }
 
-    return discounts as unknown as Discount[];
+    return fromPrismaMoney(discounts) as unknown as Discount[];
   }
 
   async create(data: CreateDiscountDTO): Promise<Discount> {
@@ -63,11 +78,16 @@ export class PrismaDiscountRepository implements IDiscountRepository {
         data: {
           name: discountData.name,
           type: discountData.type,
-          value: discountData.value,
+          value: discountData.type === 'PERCENTAGE'
+            ? toScaledPercent(discountData.value)
+            : toMinorUnits(discountData.value),
           is_active: discountData.is_active ?? true,
           applicable_to: discountData.applicable_to ?? 'ALL',
           category_id: discountData.category_id ?? null,
-          min_purchase_amount: discountData.min_purchase_amount ?? null,
+          min_purchase_amount: discountData.min_purchase_amount == null
+            ? null
+            : toMinorUnits(discountData.min_purchase_amount),
+          expires_at: discountData.expires_at ?? null,
         },
       });
 
@@ -80,7 +100,7 @@ export class PrismaDiscountRepository implements IDiscountRepository {
         });
       }
 
-      return discount as unknown as Discount;
+      return fromPrismaMoney(discount) as unknown as Discount;
     });
   }
 
@@ -88,12 +108,22 @@ export class PrismaDiscountRepository implements IDiscountRepository {
     const { product_ids, ...discountData } = data;
 
     return this.prisma.$transaction(async (tx) => {
+      const currentDiscount = await tx.discount.findUnique({ where: { id }, select: { type: true } });
+      if (!currentDiscount) throw new Error('Descuento no encontrado');
+      const effectiveType = discountData.type ?? currentDiscount.type;
       const discount = await tx.discount.update({
         where: { id },
         data: {
           ...discountData,
+          value: discountData.value === undefined
+            ? undefined
+            : effectiveType === 'PERCENTAGE'
+              ? toScaledPercent(discountData.value)
+              : toMinorUnits(discountData.value),
           category_id: discountData.category_id ?? null,
-          min_purchase_amount: discountData.min_purchase_amount ?? null,
+          min_purchase_amount: discountData.min_purchase_amount == null
+            ? null
+            : toMinorUnits(discountData.min_purchase_amount),
         },
       });
 
@@ -109,7 +139,7 @@ export class PrismaDiscountRepository implements IDiscountRepository {
         }
       }
 
-      return discount as unknown as Discount;
+      return fromPrismaMoney(discount) as unknown as Discount;
     });
   }
 

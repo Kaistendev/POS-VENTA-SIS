@@ -5,8 +5,11 @@ import { useToast } from '../hooks/useToast.ts';
 import { TableSkeleton, EmptyState } from '../components/ui/Skeleton.tsx';
 import Modal from '../components/ui/Modal.tsx';
 import { formatCurrency } from '../lib/utils.ts';
+import { useAuthStore } from '../store/useStore.ts';
 
 export default function Products() {
+  const { user } = useAuthStore();
+  const isAdmin = user?.role === 'ADMIN';
   const [products, setProducts] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [suppliers, setSuppliers] = useState<any[]>([]);
@@ -150,9 +153,9 @@ export default function Products() {
 
       let result;
       if (stockAdjustment.type === 'ENTRADA') {
-        result = await window.api.addProductStock(selectedProduct.id, amount, undefined, stockAdjustment.reason);
+        result = await window.api.addProductStock(selectedProduct.id, amount, stockAdjustment.reason);
       } else {
-        result = await window.api.removeProductStock(selectedProduct.id, amount, undefined, stockAdjustment.reason);
+        result = await window.api.removeProductStock(selectedProduct.id, amount, stockAdjustment.reason);
       }
 
       if (result.success) {
@@ -238,13 +241,15 @@ export default function Products() {
           <button onClick={fetchData} className="p-2 rounded-lg bg-[#1f2028] text-gray-300 hover:text-white border border-[#2e303a] transition-colors shadow-sm">
             <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
           </button>
-          <button 
-            onClick={handleOpenCreateModal}
-            className="flex items-center px-4 py-2 bg-primary hover:bg-primary/90 text-white rounded-xl font-bold transition-all shadow-lg shadow-primary/20"
-          >
-            <PlusCircle className="w-5 h-5 mr-2" />
-            Nuevo Producto
-          </button>
+          {isAdmin && (
+            <button
+              onClick={handleOpenCreateModal}
+              className="flex items-center px-4 py-2 bg-primary hover:bg-primary/90 text-white rounded-xl font-bold transition-all shadow-lg shadow-primary/20"
+            >
+              <PlusCircle className="w-5 h-5 mr-2" />
+              Nuevo Producto
+            </button>
+          )}
         </div>
       </div>
       
@@ -264,14 +269,14 @@ export default function Products() {
               {p.stock <= (p.min_stock ?? 0) && p.stock > 0 && <AlertCircle className="w-3 h-3 ml-1 inline text-orange-500" />}
             </div>
           )},
-          { header: 'Acciones', headerClassName: 'text-right', className: 'text-right', render: (p) => (
+          { header: 'Acciones', headerClassName: 'text-right', className: 'text-right', render: (p) => isAdmin ? (
             <div className="flex justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
               <button onClick={() => handleOpenStockModal(p, 'ENTRADA')} className="p-2 text-green-400 hover:bg-green-400/10 rounded-lg" title="Aumentar Stock"><PlusCircle className="w-4 h-4" /></button>
               <button onClick={() => handleOpenStockModal(p, 'SALIDA')} className="p-2 text-orange-400 hover:bg-orange-400/10 rounded-lg" title="Retirar Stock"><MinusCircle className="w-4 h-4" /></button>
               <button onClick={() => handleOpenEditModal(p)} className="p-2 text-blue-400 hover:bg-blue-400/10 rounded-lg" title="Editar"><Pencil className="w-4 h-4" /></button>
               <button onClick={() => handleDeleteClick(p.id, p.name)} className="p-2 text-red-400 hover:bg-red-400/10 rounded-lg" title="Eliminar"><Trash2 className="w-4 h-4" /></button>
             </div>
-          )},
+          ) : null},
         ]}
         data={paginatedProducts}
         keyExtractor={(p) => p.id}
@@ -279,7 +284,7 @@ export default function Products() {
         emptyMessage="No hay productos"
         emptyDescription={searchTerm ? "No se encontraron productos con ese nombre o código" : selectedSupplier ? "No hay productos de este proveedor" : "Agrega tu primer producto al inventario"}
         emptyIcon={<Package className="w-8 h-8" />}
-        emptyAction={{ label: 'Agregar Producto', onClick: handleOpenCreateModal }}
+        emptyAction={isAdmin ? { label: 'Agregar Producto', onClick: handleOpenCreateModal } : undefined}
         currentPage={currentPage}
         totalPages={totalPages}
         totalItems={filteredProducts.length}
@@ -288,7 +293,7 @@ export default function Products() {
 
       {/* Modal para Crear/Editar Producto */}
       <Modal
-        isOpen={isModalOpen}
+        isOpen={isAdmin && isModalOpen}
         onClose={() => setIsModalOpen(false)}
         title={selectedProduct ? 'Editar Producto' : 'Nuevo Producto'}
         width="600px"
@@ -413,7 +418,7 @@ export default function Products() {
 
       {/* Modal para Ajuste de Stock */}
       <Modal
-        isOpen={isStockModalOpen}
+        isOpen={isAdmin && isStockModalOpen}
         onClose={() => setIsStockModalOpen(false)}
         title={stockAdjustment.type === 'ENTRADA' ? 'Aumentar Stock' : 'Retirar Stock'}
         width="450px"
@@ -477,7 +482,7 @@ export default function Products() {
 
       {/* Modal de Confirmación para Eliminar */}
       <Modal
-        isOpen={isDeleteModalOpen}
+        isOpen={isAdmin && isDeleteModalOpen}
         onClose={() => setIsDeleteModalOpen(false)}
         title="Confirmar Eliminación"
         width="450px"

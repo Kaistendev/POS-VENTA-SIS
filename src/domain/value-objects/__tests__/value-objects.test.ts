@@ -14,7 +14,7 @@ describe('Money', () => {
   it('creates from number', () => {
     const m = Money.create(10.5);
     expect(m.value).toBe(10.5);
-    expect(m.cents).toBe(1050);
+    expect(m.cents).toBe(1050n);
   });
 
   it('creates zero', () => {
@@ -30,7 +30,20 @@ describe('Money', () => {
   it('rounds to 2 decimal places', () => {
     const m = Money.create(10.999);
     expect(m.value).toBe(11);
-    expect(m.cents).toBe(1100);
+    expect(m.cents).toBe(1100n);
+  });
+
+  it('uses exact minor units with decimal half-up rounding', () => {
+    expect(Money.create(0.1).add(Money.create(0.2)).cents).toBe(30n);
+    expect(Money.create(1.005).cents).toBe(101n);
+    expect(Money.create(1.99).multiply(3).cents).toBe(597n);
+    expect(Money.fromCents(1n).toString()).toBe('0.01');
+  });
+
+  it('keeps signed differences and rejects unsafe number conversions', () => {
+    expect(Money.fromSignedAmount(-0.005).cents).toBe(-1n);
+    expect(Money.fromSignedCents(-1n).toString()).toBe('-0.01');
+    expect(() => Money.fromSignedCents(BigInt(Number.MAX_SAFE_INTEGER) + 1n).toNumber()).toThrow();
   });
 
   it('adds two Money values', () => {

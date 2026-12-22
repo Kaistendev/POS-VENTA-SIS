@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { ISettingsRepository } from '../../domain/ports/ISettingsRepository.js';
 import { TaxSettingsDTO } from '../../domain/dtos.js';
+import { taxSettingsSchema } from '../../shared/schemas.js';
 
 export class PrismaSettingsRepository implements ISettingsRepository {
   constructor(private prisma: PrismaClient) {}
@@ -42,11 +43,11 @@ export class PrismaSettingsRepository implements ISettingsRepository {
     const taxType = await this.get('tax_type', 'none');
     const taxIncluded = await this.get('tax_included', 'false');
 
-    return {
-      taxRate: parseFloat(taxRate) || 0,
+    return taxSettingsSchema.parse({
+      taxRate: taxRate.trim() ? Number(taxRate) : Number.NaN,
       taxType,
-      taxIncluded: taxIncluded === 'true',
-    };
+      taxIncluded: taxIncluded === 'true' ? true : taxIncluded === 'false' ? false : undefined,
+    });
   }
 
   async updateTaxSettings(taxRate: number, taxType: string, taxIncluded: boolean): Promise<void> {

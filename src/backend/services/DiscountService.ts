@@ -1,7 +1,8 @@
 import { IDiscountRepository } from '../../domain/ports/IDiscountRepository.js';
-import { Discount, Product } from '../../domain/models.js';
 import { CreateDiscountDTO, UpdateDiscountDTO } from '../../domain/dtos.js';
 import { NotFoundError } from '../../shared/errors.js';
+import { Money } from '../../domain/value-objects/Money.js';
+import { Percentage } from '../../domain/value-objects/Percentage.js';
 
 export class DiscountService {
   constructor(
@@ -18,7 +19,7 @@ export class DiscountService {
     return discount;
   }
 
-  async createDiscount(data: CreateDiscountDTO, userId: number = 1) {
+  async createDiscount(data: CreateDiscountDTO, _userId: number = 1) {
     const discount = await this.discountRepo.create(data);
     return { success: true, id: discount.id };
   }
@@ -44,19 +45,19 @@ export class DiscountService {
     discount: { type: string; value: number },
     quantity: number,
   ): { finalUnitPrice: number; discountAmount: number } {
-    const lineTotal = product.price_sale * quantity;
-    let discountAmount: number;
+    const lineTotal = Money.create(product.price_sale).multiply(quantity);
+    let discountAmount: Money;
 
     if (discount.type === 'PERCENTAGE') {
-      discountAmount = lineTotal * (discount.value / 100);
+      discountAmount = Percentage.create(discount.value).apply(lineTotal);
     } else {
-      discountAmount = Math.min(discount.value, lineTotal);
+      const fixedDiscount = Money.create(discount.value);
+      discountAmount = fixedDiscount.isGreaterThan(lineTotal) ? lineTotal : fixedDiscount;
     }
 
-    discountAmount = parseFloat(discountAmount.toFixed(2));
-    const finalLineTotal = lineTotal - discountAmount;
-    const finalUnitPrice = parseFloat((finalLineTotal / quantity).toFixed(2));
+    const finalLineTotal = lineTotal.subtract(discountAmount);
+    const finalUnitPrice = finalLineTotal.multiply(1 / quantity).toNumber();
 
-    return { finalUnitPrice, discountAmount };
+    return { finalUnitPrice, discountAmount: discountAmount.toNumber() };
   }
 }

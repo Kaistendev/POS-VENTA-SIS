@@ -60,8 +60,8 @@ model Product {
   description      String?
   category_id      Int?
   category         Category? @relation(fields: [category_id], references: [id], onDelete: SetNull)
-  price_purchase   Float     @map("price_purchase")
-  price_sale       Float     @map("price_sale")
+  price_purchase   BigInt    @map("price_purchase")
+  price_sale       BigInt    @map("price_sale")
   stock            Int       @default(0)
   min_stock        Int?      @default(5)
   created_at       DateTime  @default(now()) @map("created_at")
@@ -85,11 +85,11 @@ model Product {
 model CashRegister {
   id             Int        @id @default(autoincrement())
   opened_at      DateTime   @default(now()) @map("opened_at")
-  opening_amount Float      @map("opening_amount")
-  total_sales    Float      @default(0) @map("total_sales")
+  opening_amount BigInt     @map("opening_amount")
+  total_sales    BigInt     @default(0) @map("total_sales")
   closed_at      DateTime?  @map("closed_at")
-  closing_amount Float?     @map("closing_amount")
-  difference     Float?
+  closing_amount BigInt?    @map("closing_amount")
+  difference     BigInt?
   status         String?    // PERFECT, SURPLUS, MISSING
   created_at     DateTime   @default(now()) @map("created_at")
   updated_at     DateTime   @updatedAt @map("updated_at")
@@ -105,10 +105,10 @@ model Sale {
   cash_register    CashRegister @relation(fields: [cash_register_id], references: [id])
   client_id        Int
   client           Client     @relation(fields: [client_id], references: [id])
-  total            Float
-  subtotal         Float      @default(0)
-  tax_amount       Float      @default(0)
-  discount_total   Float?     @default(0)
+  total            BigInt
+  subtotal         BigInt     @default(0)
+  tax_amount       BigInt     @default(0)
+  discount_total   BigInt?    @default(0)
   payment_method   String?    @default("CASH") @map("payment_method")
   exchange_rate    Float      @default(0) @map("exchange_rate")
   created_at       DateTime   @default(now()) @map("created_at")
@@ -132,13 +132,13 @@ model SaleItem {
   product_id      Int
   product         Product  @relation(fields: [product_id], references: [id])
   quantity        Int
-  unit_price      Float
-  purchase_price  Float
+  unit_price      BigInt
+  purchase_price  BigInt
   discount_name   String?
   discount_type   String?
-  discount_value  Float?
-  discount_amount Float?   @default(0)
-  final_unit_price Float?
+  discount_value  BigInt?
+  discount_amount BigInt?  @default(0)
+  final_unit_price BigInt?
   created_at      DateTime @default(now()) @map("created_at")
   updated_at      DateTime @updatedAt @map("updated_at")
 
@@ -184,7 +184,7 @@ model Purchase {
   id           Int           @id @default(autoincrement())
   supplier_id  Int
   supplier     Supplier      @relation(fields: [supplier_id], references: [id])
-  total_amount Float         @map("total_amount")
+  total_amount BigInt        @map("total_amount")
   status       String        @default("PENDING") // PENDING, RECEIVED, CANCELLED
   payment_status String    @default("UNPAID") // UNPAID, PAID
   created_at   DateTime       @default(now()) @map("created_at")
@@ -205,7 +205,7 @@ model PurchaseItem {
   product_id  Int
   product     Product  @relation(fields: [product_id], references: [id], name: "ProductPurchaseItems")
   quantity    Int
-  unit_cost   Float   @map("unit_cost")
+  unit_cost   BigInt  @map("unit_cost")
   
   @@index([purchase_id])
   @@index([product_id])
@@ -240,11 +240,12 @@ model Discount {
   id                  Int      @id @default(autoincrement())
   name                String
   type                String
-  value               Float
+  value               BigInt
   is_active           Boolean  @default(true)
   applicable_to       String   @default("ALL")
   category_id         Int?
-  min_purchase_amount Float?
+  min_purchase_amount BigInt?
+  expires_at          DateTime? @map("expires_at")
   created_at          DateTime @default(now()) @map("created_at")
   updated_at          DateTime @updatedAt @map("updated_at")
 

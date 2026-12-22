@@ -137,6 +137,7 @@ export interface Discount {
   applicable_to: DiscountApplicableTo;
   category_id: number | null;
   min_purchase_amount: number | null;
+  expires_at: Date | null;
   created_at: Date;
   updated_at: Date;
   category?: { id: number; name: string } | null;

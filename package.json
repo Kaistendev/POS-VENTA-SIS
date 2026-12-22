@@ -7,7 +7,7 @@
   "description": "Punto de venta (POS) - Sistema de gestión de inventario y ventas",
   "type": "module",
   "scripts": {
-    "postinstall": "pnpm rebuild better-sqlite3",
+    "postinstall": "electron-rebuild -f -w better-sqlite3",
     "dev": "vite",
     "build": "vite build",
     "db:schema": "prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script > prisma/schema.sql",
@@ -18,6 +18,7 @@
     "preview": "vite preview",
     "test": "vitest",
     "test:run": "vitest run",
+    "test:regression": "vitest run src/backend/__tests__/ipc.setup.test.ts src/backend/services/__tests__/AuthService.setup.test.ts src/backend/services/__tests__/AuthService.recovery.test.ts src/backend/services/__tests__/SaleService.test.ts src/backend/services/__tests__/CashRegisterService.money.test.ts src/backend/utils/__tests__/exactMoneyMigration.test.ts src/domain/value-objects/__tests__/value-objects.test.ts src/infrastructure/persistence/__tests__/PrismaSaleRepository.transaction.test.ts src/infrastructure/persistence/__tests__/PrismaUserRepository.setup.test.ts src/infrastructure/persistence/__tests__/moneyMappers.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",

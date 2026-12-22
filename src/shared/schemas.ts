@@ -15,17 +15,28 @@ export const productSchema = z.object({
 export const saleItemSchema = z.object({
   product_id: z.coerce.number().int().positive("El ID del producto es obligatorio."),
   quantity: z.coerce.number().int().positive("La cantidad debe ser mayor a 0."),
-  unit_price: z.coerce.number().min(0, "El precio unitario no puede ser negativo."),
+  unit_price: z.coerce.number().finite().min(0, "El precio unitario no puede ser negativo."),
   discount_id: z.coerce.number().int().positive().optional(),
 });
 
 export const saleSchema = z.object({
   cash_register_id: z.coerce.number().int().positive("El ID de la caja es obligatorio."),
-  client_id: z.coerce.number().int().optional(),
-  client_dni: z.string().optional(),
-  client_name: z.string().optional(),
+  client_id: z.coerce.number().int().positive().optional(),
+  client_dni: z.string().optional().nullable(),
+  client_name: z.string().optional().nullable(),
   payment_method: z.enum(["CASH", "CARD"]).default("CASH"),
+  subtotal: z.coerce.number().finite().min(0).optional(),
+  discount_total: z.coerce.number().finite().min(0).optional(),
+  tax_amount: z.coerce.number().finite().min(0).optional(),
+  total: z.coerce.number().finite().min(0).optional(),
+  exchange_rate: z.coerce.number().finite().min(0).optional(),
   items: z.array(saleItemSchema).min(1, "La venta debe tener al menos un producto."),
+});
+
+export const taxSettingsSchema = z.object({
+  taxRate: z.number().finite().min(0).max(1),
+  taxType: z.enum(['none', 'iva', 'igv']),
+  taxIncluded: z.boolean(),
 });
 
 export const cashRegisterSchema = z.object({
@@ -113,6 +124,7 @@ export const discountSchema = z.object({
   category_id: z.coerce.number().int().positive().optional().nullable(),
   product_ids: z.array(z.coerce.number().int().positive()).optional(),
   min_purchase_amount: z.coerce.number().min(0).optional().nullable(),
+  expires_at: z.coerce.date().optional().nullable(),
 });
 
 // ─── Settings allowlist ───

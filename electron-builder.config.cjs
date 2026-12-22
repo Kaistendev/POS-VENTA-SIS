@@ -26,6 +26,10 @@ module.exports = {
       from: "prisma/schema.sql",
       to: "prisma/schema.sql"
     },
+    {
+      from: "prisma/migrations/20261222140000_exact_money/migration.sql",
+      to: "prisma/migrations/20261222140000_exact_money/migration.sql"
+    },
   ],
   win: {
     target: [{ target: "squirrel", arch: ["x64"] }],

@@ -3,12 +3,14 @@ import { Search, ShoppingCart, Trash2, CreditCard, Banknote, Package, User, User
 import { motion, AnimatePresence } from 'framer-motion';
 import { jsPDF } from 'jspdf';
 import 'jspdf-autotable';
-import { useCashStore, useCartStore } from '../store/useStore.ts';
+import { useAuthStore, useCashStore, useCartStore } from '../store/useStore.ts';
 import { useToast } from '../hooks/useToast.ts';
 import { Product, Client } from '../../shared/types';
 import { formatCurrency } from '../lib/utils.ts';
 
 export default function Sales() {
+  const { user } = useAuthStore();
+  const isAdmin = user?.role === 'ADMIN';
   const [products, setProducts] = useState<Product[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const { activeRegister, setActiveRegister } = useCashStore();
@@ -83,15 +85,24 @@ export default function Sales() {
   };
 
   const getTaxInfo = (rawTotal: number, discountTotal: number = 0) => {
-    const subtotal = rawTotal - discountTotal;
+    const discountedTotal = parseFloat((rawTotal - discountTotal).toFixed(2));
     if (taxSettings.taxType === 'none' || taxSettings.taxRate <= 0) {
-      return { subtotal: parseFloat(subtotal.toFixed(2)), taxAmount: 0, total: parseFloat(subtotal.toFixed(2)), discountTotal };
+      return { subtotal: discountedTotal, taxAmount: 0, total: discountedTotal, discountTotal };
     }
-    const taxAmt = subtotal * taxSettings.taxRate;
+    if (taxSettings.taxIncluded) {
+      const taxAmount = parseFloat((discountedTotal * taxSettings.taxRate / (1 + taxSettings.taxRate)).toFixed(2));
+      return {
+        subtotal: parseFloat((discountedTotal - taxAmount).toFixed(2)),
+        taxAmount,
+        total: discountedTotal,
+        discountTotal,
+      };
+    }
+    const taxAmt = discountedTotal * taxSettings.taxRate;
     return {
-      subtotal: parseFloat(subtotal.toFixed(2)),
+      subtotal: discountedTotal,
       taxAmount: parseFloat(taxAmt.toFixed(2)),
-      total: parseFloat((subtotal + taxAmt).toFixed(2)),
+      total: parseFloat((discountedTotal + taxAmt).toFixed(2)),
       discountTotal,
     };
   };
@@ -103,7 +114,7 @@ export default function Sales() {
     const cartItem = cart.find(i => i.id === productId);
     if (!cartItem) return;
     try {
-      const applicable = await window.api.getApplicableDiscounts(productId);
+      const applicable = await window.api.getApplicableDiscounts(productId, total);
       setApplicableDiscounts(applicable || []);
       setDiscountModalProductId(productId);
     } catch { }
@@ -382,7 +393,7 @@ export default function Sales() {
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
             <input type="text" placeholder="Buscar o escanear producto (SKU)..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-[#1f2028] border border-[#2e303a] rounded-xl py-4 pl-12 pr-4 text-white outline-none focus:border-primary/50 transition-all shadow-sm" />
           </div>
-          <button onClick={async () => {
+          {isAdmin && <button onClick={async () => {
              const last = await window.api.getLastSale();
              if (last) {
                const confirm = await window.api.showConfirmDialog({ message: `¿Anular última venta #${last.id} por $${last.total}?` });
@@ -394,7 +405,7 @@ export default function Sales() {
              }
           }} className="px-4 bg-red-900/20 text-red-400 border border-red-500/20 rounded-xl hover:bg-red-500/20 transition-all font-bold text-sm">
              Anular Última
-          </button>
+          </button>}
         </div>
 
         <div className="flex-1 bg-[#16171d] rounded-2xl border border-[#2e303a] overflow-hidden p-4">

@@ -37,8 +37,8 @@ CREATE TABLE "products" (
     "name" TEXT NOT NULL,
     "description" TEXT,
     "category_id" INTEGER,
-    "price_purchase" REAL NOT NULL,
-    "price_sale" REAL NOT NULL,
+    "price_purchase" INTEGER NOT NULL,
+    "price_sale" INTEGER NOT NULL,
     "stock" INTEGER NOT NULL DEFAULT 0,
     "min_stock" INTEGER DEFAULT 5,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -52,11 +52,11 @@ CREATE TABLE "products" (
 CREATE TABLE "cash_registers" (
     "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
     "opened_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "opening_amount" REAL NOT NULL,
-    "total_sales" REAL NOT NULL DEFAULT 0,
+    "opening_amount" INTEGER NOT NULL,
+    "total_sales" INTEGER NOT NULL DEFAULT 0,
     "closed_at" DATETIME,
-    "closing_amount" REAL,
-    "difference" REAL,
+    "closing_amount" INTEGER,
+    "difference" INTEGER,
     "status" TEXT,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL
@@ -67,10 +67,10 @@ CREATE TABLE "sales" (
     "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
     "cash_register_id" INTEGER NOT NULL,
     "client_id" INTEGER NOT NULL,
-    "total" REAL NOT NULL,
-    "subtotal" REAL NOT NULL DEFAULT 0,
-    "tax_amount" REAL NOT NULL DEFAULT 0,
-    "discount_total" REAL DEFAULT 0,
+    "total" INTEGER NOT NULL,
+    "subtotal" INTEGER NOT NULL DEFAULT 0,
+    "tax_amount" INTEGER NOT NULL DEFAULT 0,
+    "discount_total" INTEGER DEFAULT 0,
     "payment_method" TEXT DEFAULT 'CASH',
     "exchange_rate" REAL NOT NULL DEFAULT 0,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -85,13 +85,13 @@ CREATE TABLE "sale_items" (
     "sale_id" INTEGER NOT NULL,
     "product_id" INTEGER NOT NULL,
     "quantity" INTEGER NOT NULL,
-    "unit_price" REAL NOT NULL,
-    "purchase_price" REAL NOT NULL,
+    "unit_price" INTEGER NOT NULL,
+    "purchase_price" INTEGER NOT NULL,
     "discount_name" TEXT,
     "discount_type" TEXT,
-    "discount_value" REAL,
-    "discount_amount" REAL DEFAULT 0,
-    "final_unit_price" REAL,
+    "discount_value" INTEGER,
+    "discount_amount" INTEGER DEFAULT 0,
+    "final_unit_price" INTEGER,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL,
     CONSTRAINT "sale_items_sale_id_fkey" FOREIGN KEY ("sale_id") REFERENCES "sales" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
@@ -126,7 +126,7 @@ CREATE TABLE "suppliers" (
 CREATE TABLE "purchases" (
     "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
     "supplier_id" INTEGER NOT NULL,
-    "total_amount" REAL NOT NULL,
+    "total_amount" INTEGER NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'PENDING',
     "payment_status" TEXT NOT NULL DEFAULT 'UNPAID',
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -140,7 +140,7 @@ CREATE TABLE "purchase_items" (
     "purchase_id" INTEGER NOT NULL,
     "product_id" INTEGER NOT NULL,
     "quantity" INTEGER NOT NULL,
-    "unit_cost" REAL NOT NULL,
+    "unit_cost" INTEGER NOT NULL,
     CONSTRAINT "purchase_items_purchase_id_fkey" FOREIGN KEY ("purchase_id") REFERENCES "purchases" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT "purchase_items_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
@@ -169,11 +169,12 @@ CREATE TABLE "discounts" (
     "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
     "name" TEXT NOT NULL,
     "type" TEXT NOT NULL,
-    "value" REAL NOT NULL,
+    "value" INTEGER NOT NULL,
     "is_active" BOOLEAN NOT NULL DEFAULT true,
     "applicable_to" TEXT NOT NULL DEFAULT 'ALL',
     "category_id" INTEGER,
-    "min_purchase_amount" REAL,
+    "min_purchase_amount" INTEGER,
+    "expires_at" DATETIME,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL,
     CONSTRAINT "discounts_category_id_fkey" FOREIGN KEY ("category_id") REFERENCES "categories" ("id") ON DELETE SET NULL ON UPDATE CASCADE
@@ -290,4 +291,12 @@ CREATE INDEX "audit_logs_created_at_idx" ON "audit_logs"("created_at");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "settings_key_key" ON "settings"("key");
+
+-- Track incremental application migrations outside Prisma's generated tables.
+CREATE TABLE "__app_migrations" (
+    "version" TEXT NOT NULL PRIMARY KEY,
+    "applied_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO "__app_migrations" ("version") VALUES ('20261222140000_exact_money');
 

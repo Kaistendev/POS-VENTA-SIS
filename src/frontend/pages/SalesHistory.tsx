@@ -6,8 +6,11 @@ import { Sale } from '../../shared/types';
 import { jsPDF } from 'jspdf';
 import 'jspdf-autotable';
 import DataTable from '../components/ui/DataTable.tsx';
+import { useAuthStore } from '../store/useStore.ts';
 
 export default function SalesHistory() {
+  const { user } = useAuthStore();
+  const isAdmin = user?.role === 'ADMIN';
   const [sales, setSales] = useState<Sale[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -278,12 +281,14 @@ export default function SalesHistory() {
                   >
                     <Download className="w-4 h-4" /> Reimprimir
                   </button>
-                  <button 
-                    onClick={() => handleCancelSale(selectedSale.id)}
-                    className="flex items-center justify-center gap-2 py-3 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-xl text-sm font-bold transition-all"
-                  >
-                    <Trash2 className="w-4 h-4" /> Anular Venta
-                  </button>
+                  {isAdmin && (
+                    <button
+                      onClick={() => handleCancelSale(selectedSale.id)}
+                      className="flex items-center justify-center gap-2 py-3 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-xl text-sm font-bold transition-all"
+                    >
+                      <Trash2 className="w-4 h-4" /> Anular Venta
+                    </button>
+                  )}
                 </div>
               </div>
             </motion.div>

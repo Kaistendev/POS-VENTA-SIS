@@ -1,6 +1,7 @@
 import { ICashRegisterRepository } from '../../domain/ports/ICashRegisterRepository.js';
 import { IAuditLogRepository } from '../../domain/ports/IAuditLogRepository.js';
-import { NotFoundError, ConflictError, BusinessRuleError, ValidationError } from '../../shared/errors.js';
+import { NotFoundError, ConflictError, ValidationError } from '../../shared/errors.js';
+import { Money } from '../../domain/value-objects/Money.js';
 
 export class CashRegisterService {
   constructor(
@@ -23,7 +24,7 @@ export class CashRegisterService {
   }
 
   async openRegister(openingAmount: number, userId: number = 1) {
-    if (isNaN(openingAmount) || openingAmount < 0) {
+    if (!Number.isFinite(openingAmount) || openingAmount < 0) {
       throw new ValidationError('El monto de apertura no puede ser negativo.');
     }
 
@@ -43,24 +44,29 @@ export class CashRegisterService {
   }
 
   async closeRegister(registerId: number, closingAmount: number, userId: number = 1) {
-    if (isNaN(closingAmount) || closingAmount < 0) {
+    if (!Number.isFinite(closingAmount) || closingAmount < 0) {
       throw new ValidationError('El monto de cierre no puede ser negativo.');
     }
 
     const register = await this.cashRegisterRepo.findById(registerId);
     if (!register) throw new NotFoundError('Caja');
 
-    const expectedCash = Number(register.opening_amount) + Number(register.total_sales);
-    const difference = Number(closingAmount) - expectedCash;
+    const openingMoney = Money.create(register.opening_amount);
+    const totalSalesMoney = Money.create(register.total_sales);
+    const expectedCashMoney = openingMoney.add(totalSalesMoney);
+    const closingMoney = Money.create(closingAmount);
+    const differenceMoney = closingMoney.subtractSigned(expectedCashMoney);
+    const expectedCash = expectedCashMoney.toNumber();
+    const difference = differenceMoney.toNumber();
 
     const salesCount = await this.cashRegisterRepo.getSalesCount(
       register.id,
       register.opened_at,
     );
 
-    const status = difference === 0 ? 'PERFECT' : difference > 0 ? 'SURPLUS' : 'MISSING';
+    const status = differenceMoney.cents === 0n ? 'PERFECT' : differenceMoney.cents > 0n ? 'SURPLUS' : 'MISSING';
 
-    await this.cashRegisterRepo.close(register.id, Number(closingAmount), difference, status);
+    await this.cashRegisterRepo.close(register.id, closingMoney.toNumber(), difference, status);
 
     await this.auditLogRepo.create({
       userId,
@@ -75,7 +81,7 @@ export class CashRegisterService {
       openingAmount: register.opening_amount,
       totalSales: register.total_sales,
       expectedCash,
-      realCash: Number(closingAmount),
+      realCash: closingMoney.toNumber(),
       difference,
       status,
       salesCount,

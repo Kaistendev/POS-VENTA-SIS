@@ -3,6 +3,10 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { logger } from '../../shared/logger.js';
+import { addDiscountExpiryColumn } from './discountExpirationMigration.js';
+import { migrateExactMoneyColumns } from './exactMoneyMigration.js';
+
+const exactMoneyMigrationName = '20261222140000_exact_money';
 
 /**
  * Split a SQL script into individual statements.
@@ -93,6 +97,22 @@ function findSchemaSql(): string | null {
   return null;
 }
 
+function findExactMoneyMigrationSql(): string | null {
+  const candidates: string[] = [];
+
+  if (app.isPackaged) {
+    candidates.push(path.join(process.resourcesPath, 'prisma', 'migrations', exactMoneyMigrationName, 'migration.sql'));
+  }
+
+  try {
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(path.join(currentDir, '..', '..', '..', 'prisma', 'migrations', exactMoneyMigrationName, 'migration.sql'));
+    candidates.push(path.join(process.cwd(), 'prisma', 'migrations', exactMoneyMigrationName, 'migration.sql'));
+  } catch { /* ignore */ }
+
+  return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
+}
+
 /**
  * Check if the database appears to have been initialized
  * by checking for the existence of core tables.
@@ -115,8 +135,28 @@ async function isDatabaseInitialized(prisma: any): Promise<boolean> {
 export async function runMigrations(prisma: any): Promise<{ applied: boolean; error?: string }> {
   const alreadyInitialized = await isDatabaseInitialized(prisma);
   if (alreadyInitialized) {
-    logger.info('Database already initialized, skipping.');
-    return { applied: false };
+    try {
+      let applied = await addDiscountExpiryColumn(prisma);
+      if (applied) logger.info('Applied discount expiration migration');
+
+      const migrationPath = findExactMoneyMigrationSql();
+      if (!migrationPath) throw new Error('Exact-money migration SQL not found');
+      const migrationSql = fs.readFileSync(migrationPath, 'utf-8');
+      const moneyMigration = await migrateExactMoneyColumns(prisma, migrationSql);
+      if (moneyMigration.applied) {
+        applied = true;
+        logger.info({
+          backupPath: moneyMigration.backupPath,
+          roundedValues: moneyMigration.roundedValues,
+        }, 'Applied exact-money migration');
+      }
+
+      return { applied };
+    } catch (err: any) {
+      const msg = `Incremental migration failed: ${err.message || err}`;
+      logger.error(msg);
+      return { applied: false, error: msg };
+    }
   }
 
   const schemaPath = findSchemaSql();
