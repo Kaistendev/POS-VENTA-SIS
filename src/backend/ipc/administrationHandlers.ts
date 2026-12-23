@@ -74,6 +74,38 @@ export function registerAdministrationHandlers() {
     $.supplierService.deleteSupplier(id, getSessionUserId())
   )));
 
+  // Cuentas por pagar
+  ipcMain.handle("suppliers:getAccountsPayable", requireSession(async () => {
+    try {
+      return await $.supplierService.getAccountsPayable();
+    } catch (error: any) {
+      logger.error('[Suppliers] getAccountsPayable error:', error);
+      return { payables: [], cashPosition: { total_inflow: 0, paid_to_suppliers: 0, available: 0 } };
+    }
+  }));
+
+  ipcMain.handle("suppliers:getDebt", requireSession(async (_, supplierId: number) => {
+    try {
+      return await $.supplierService.getSupplierDebt(supplierId);
+    } catch (error: any) {
+      logger.error('[Suppliers] getDebt error:', error);
+      return null;
+    }
+  }));
+
+  ipcMain.handle("suppliers:getPayments", requireSession(async (_, supplierId: number) => {
+    try {
+      return await $.supplierService.getSupplierPayments(supplierId);
+    } catch (error: any) {
+      logger.error('[Suppliers] getPayments error:', error);
+      return [];
+    }
+  }));
+
+  ipcMain.handle("suppliers:pay", wrapIpc(requireRole('ADMIN')((supplierId: number, amount: number, note?: string) =>
+    $.supplierService.paySupplier(supplierId, amount, getSessionUserId(), note)
+  )));
+
   ipcMain.handle("purchases:getAll", requireAdmin(async (_, supplierId?, status?) => {
     try {
       return await $.purchaseService.getAllPurchases(supplierId, status);

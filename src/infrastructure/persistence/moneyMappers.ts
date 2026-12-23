@@ -17,6 +17,8 @@ const monetaryFields = new Set([
   'discount_amount',
   'final_unit_price',
   'total_amount',
+  'paid_amount',
+  'amount',
   'unit_cost',
   'min_purchase_amount',
   'value',

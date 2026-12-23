@@ -198,7 +198,7 @@ describe('setup:complete IPC handler', () => {
   });
 
   it('registers each domain channel once through the shared IPC setup', () => {
-    expect(registeredChannels).toHaveLength(88);
+    expect(registeredChannels).toHaveLength(95);
     expect(new Set(registeredChannels).size).toBe(registeredChannels.length);
     expect(registeredChannels).toEqual(expect.arrayContaining([
       'dialog:showConfirm',
@@ -214,9 +214,12 @@ describe('setup:complete IPC handler', () => {
       'cash:open',
       'users:create',
       'suppliers:create',
+      'suppliers:pay',
+      'accounting:getSummary',
       'purchases:create',
       'backup:create',
       'reports:generate',
+      'reports:generatePurchaseInvoice',
     ]));
   });
 });
@@ -403,7 +406,7 @@ describe('sensitive IPC authorization', () => {
     expect(container.saleService.cancelSale).toHaveBeenCalledOnce();
     expect(container.categoryService.createCategory).toHaveBeenCalledWith(categoryData, 1);
     expect(container.supplierService.createSupplier).toHaveBeenCalledWith(supplierData, 1);
-    expect(container.purchaseService.createPurchase).toHaveBeenCalledWith({ ...purchaseData, payment_status: 'PENDING' }, 1);
+    expect(container.purchaseService.createPurchase).toHaveBeenCalledWith({ ...purchaseData, payment_status: 'UNPAID' }, 1);
     expect(container.cashRegisterService.openRegister).toHaveBeenCalledWith(100, 1);
     expect(container.cashRegisterService.closeRegister).toHaveBeenCalledWith(8, 100, 1);
     expect(container.userService.changePassword).toHaveBeenCalledWith(20, 'NewPassword123!', 1);

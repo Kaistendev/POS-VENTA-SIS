@@ -95,7 +95,7 @@ export const purchaseItemSchema = z.object({
 export const purchaseSchema = z.object({
   supplier_id: z.coerce.number().int().positive("El ID del proveedor es obligatorio."),
   items: z.array(purchaseItemSchema).min(1, "La orden debe tener al menos un producto."),
-  payment_status: z.enum(["PENDING", "PAID", "CANCELED"]).optional().default("PENDING"),
+  payment_status: z.enum(["UNPAID", "PAID", "CANCELED"]).optional().default("UNPAID"),
 });
 
 // ─── User ───
@@ -143,7 +143,7 @@ const SETTINGS_ALLOWLIST = [
 
 export const settingsSchema = z.record(
   z.enum(SETTINGS_ALLOWLIST),
-  z.string()
+  z.string().catch('')
 ).refine(
   (val) => Object.keys(val).length > 0,
   { message: "Debe enviar al menos una configuración." }

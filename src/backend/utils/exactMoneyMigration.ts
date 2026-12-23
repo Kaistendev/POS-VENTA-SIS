@@ -32,7 +32,9 @@ const moneyFields: MoneyField[] = [
   { table: 'sale_items', column: 'discount_amount', scale: 'money' },
   { table: 'sale_items', column: 'final_unit_price', scale: 'money' },
   { table: 'purchases', column: 'total_amount', scale: 'money' },
+  { table: 'purchases', column: 'paid_amount', scale: 'money' },
   { table: 'purchase_items', column: 'unit_cost', scale: 'money' },
+  { table: 'supplier_payments', column: 'amount', scale: 'money' },
   { table: 'discounts', column: 'min_purchase_amount', scale: 'money' },
   { table: 'discounts', column: 'value', scale: 'discount', discriminator: 'type' },
   { table: 'sale_items', column: 'discount_value', scale: 'discount', discriminator: 'discount_type' },
@@ -116,6 +118,7 @@ const migrationTables = new Map([
   ['__money_sale_items', 'sale_items'],
   ['__money_purchases', 'purchases'],
   ['__money_purchase_items', 'purchase_items'],
+  ['__money_supplier_payments', 'supplier_payments'],
   ['__money_discounts', 'discounts'],
 ]);
 

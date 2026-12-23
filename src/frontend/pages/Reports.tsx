@@ -1,10 +1,27 @@
-import { useState } from 'react';
-import { FileText, FileSpreadsheet, Calendar, Download } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { FileText, FileSpreadsheet, Calendar, Download, Wallet } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useToast } from '../hooks/useToast.ts';
 
 type ReportType = 'daily_sales' | 'sales_summary' | 'inventory' | 'low_stock' | 'top_products' | 'profit_summary' | 'sale_receipt' | 'cash_close';
 type ReportFormat = 'pdf' | 'xlsx';
+
+/**
+ * Convierte un input date ("YYYY-MM-DD") a Date en hora LOCAL.
+ * new Date("YYYY-MM-DD") se interpreta como medianoche UTC y desplaza
+ * el rango en zonas horarias detrás de UTC (ej: GMT-4), excluyendo las
+ * ventas del día actual. Aquí se construye explícitamente en local.
+ */
+function parseLocalDate(value: string, endOfDay = false): Date {
+  const [y, m, d] = value.split('-').map(Number);
+  if (endOfDay) return new Date(y, m - 1, d, 23, 59, 59, 999);
+  return new Date(y, m - 1, d, 0, 0, 0, 0);
+}
+
+function getLocalTodayStr(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 const reportTypes: { value: ReportType; label: string; description: string }[] = [
   { value: 'daily_sales', label: 'Ventas del Día', description: 'Listado detallado de todas las ventas realizadas' },
@@ -20,20 +37,33 @@ const reportTypes: { value: ReportType; label: string; description: string }[] =
 export default function Reports() {
   const [type, setType] = useState<ReportType>('daily_sales');
   const [format, setFormat] = useState<ReportFormat>('pdf');
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalTodayStr();
   const [startDate, setStartDate] = useState(today);
   const [endDate, setEndDate] = useState(today);
 
+  const [cashRegisters, setCashRegisters] = useState<{ id: number; opened_at: Date | string }[]>([]);
+  const [fetchedRegisters, setFetchedRegisters] = useState(false);
+
+  useEffect(() => {
+    if (type === 'cash_close' && !fetchedRegisters && window.api) {
+      window.api.getAllRegisters().then(data => {
+        setCashRegisters(data || []);
+        setFetchedRegisters(true);
+      });
+    }
+  }, [type, fetchedRegisters]);
+
   const handleTypeChange = (newType: ReportType) => {
     setType(newType);
+    setFetchedRegisters(false);
     const now = new Date();
     if (newType === 'daily_sales') {
-      const d = now.toISOString().split('T')[0];
+      const d = getLocalTodayStr();
       setStartDate(d);
-      setEndDate('');
+      setEndDate(d);
     } else if (newType === 'sales_summary' || newType === 'profit_summary') {
-      const firstDay = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
-      const lastDay = now.toISOString().split('T')[0];
+      const firstDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+      const lastDay = getLocalTodayStr();
       setStartDate(firstDay);
       setEndDate(lastDay);
     } else {
@@ -47,14 +77,22 @@ export default function Reports() {
   const { success, error: toastError } = useToast();
 
   const handleGenerate = async () => {
+    if (type === 'cash_close' && !registerId) {
+      toastError('Seleccione una caja para generar el reporte de cierre');
+      return;
+    }
+    if (type === 'sale_receipt' && !saleId) {
+      toastError('Ingrese el ID de la venta para generar el comprobante');
+      return;
+    }
     setLoading(true);
     try {
       if (window.api) {
         const request: import('../../domain/dtos').ReportRequestDTO = {
           type,
           format,
-          startDate: startDate ? new Date(startDate) : undefined,
-          endDate: endDate ? new Date(endDate) : undefined,
+          startDate: startDate ? parseLocalDate(startDate) : undefined,
+          endDate: endDate ? parseLocalDate(endDate, true) : undefined,
           saleId: saleId ? parseInt(saleId) : undefined,
           registerId: registerId ? parseInt(registerId) : undefined,
         };
@@ -154,16 +192,21 @@ export default function Reports() {
 
               {type === 'cash_close' && (
                 <div className="space-y-2">
-                  <label className="text-[10px] uppercase font-bold text-gray-500 tracking-widest">
-                    ID de Caja
+                  <label className="text-[10px] uppercase font-bold text-gray-500 tracking-widest flex items-center">
+                    <Wallet className="w-3 h-3 mr-2" /> Caja
                   </label>
-                  <input
-                    type="number"
+                  <select
                     value={registerId}
                     onChange={(e) => setRegisterId(e.target.value)}
-                    placeholder="Ej: 1"
-                    className="w-full bg-black/20 border border-white/10 rounded-xl py-3 px-4 text-white outline-none focus:border-primary transition-all"
-                  />
+                    className="w-full bg-black/20 border border-white/10 rounded-xl py-3 px-4 text-white outline-none focus:border-primary transition-all appearance-none cursor-pointer"
+                  >
+                    <option value="">Seleccione una caja...</option>
+                    {cashRegisters.map(r => (
+                      <option key={r.id} value={r.id}>
+                        #{r.id} — {new Date(r.opened_at).toLocaleDateString('es-ES', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               )}
             </div>

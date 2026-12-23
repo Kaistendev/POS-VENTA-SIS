@@ -1,3 +1,4 @@
+import { registerAccountingHandlers } from "./ipc/accountingHandlers.js";
 import { registerAdministrationHandlers } from "./ipc/administrationHandlers.js";
 import { registerAuthSetupHandlers } from "./ipc/authSetupHandlers.js";
 import { registerCatalogHandlers } from "./ipc/catalogHandlers.js";
@@ -18,5 +19,6 @@ export function setupIpcHandlers() {
   registerCatalogHandlers();
 
   registerAdministrationHandlers();
+  registerAccountingHandlers();
   registerReportHandlers();
 }

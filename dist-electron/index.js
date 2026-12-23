@@ -1,155 +1,114 @@
 import "dotenv/config";
-import { BrowserWindow, app, dialog, ipcMain, session } from "electron";
-import path from "path";
-import fs from "fs";
-import pino from "pino";
-import { PrismaClient } from "@prisma/client";
-import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
-import { ZodError, z } from "zod";
-import { pipeline } from "stream";
-import { promisify } from "util";
-import { createGunzip, createGzip } from "zlib";
-import { jsPDF } from "jspdf";
-import autoTable from "jspdf-autotable";
-import ExcelJS from "exceljs";
-import bcrypt from "bcryptjs";
-import crypto from "node:crypto";
-import fs$1, { existsSync, readFileSync, writeFileSync } from "node:fs";
-import path$1, { join } from "node:path";
-import { fileURLToPath } from "url";
-import fs$2 from "node:fs/promises";
+import { BrowserWindow as e, app as t, dialog as n, ipcMain as r, session as i } from "electron";
+import a from "path";
+import o from "fs";
+import s from "pino";
+import c from "@prisma/client";
+import { PrismaBetterSqlite3 as l } from "@prisma/adapter-better-sqlite3";
+import { ZodError as u, z as d } from "zod";
+import { pipeline as f } from "stream";
+import { promisify as p } from "util";
+import { createGunzip as m, createGzip as h } from "zlib";
+import { jsPDF as g } from "jspdf";
+import _ from "jspdf-autotable";
+import v from "exceljs";
+import y from "bcryptjs";
+import b from "node:crypto";
+import ee, { existsSync as x, mkdirSync as te, readFileSync as S, writeFileSync as C } from "node:fs";
+import ne, { join as w } from "node:path";
+import { fileURLToPath as T } from "url";
+import E from "node:fs/promises";
 //#region \0rolldown/runtime.js
-var __defProp = Object.defineProperty;
-var __exportAll = (all, no_symbols) => {
-	let target = {};
-	for (var name in all) __defProp(target, name, {
-		get: all[name],
-		enumerable: true
+var re = Object.defineProperty, ie = (e, t) => {
+	let n = {};
+	for (var r in e) re(n, r, {
+		get: e[r],
+		enumerable: !0
 	});
-	if (!no_symbols) __defProp(target, Symbol.toStringTag, { value: "Module" });
-	return target;
-};
-//#endregion
-//#region src/shared/logger.ts
-var logger = pino({
+	return t || re(n, Symbol.toStringTag, { value: "Module" }), n;
+}, D = s({
 	level: "info",
-	timestamp: pino.stdTimeFunctions.isoTime
-});
-//#endregion
-//#region src/backend/env.ts
-var initialized = false;
-function setupProductionEnv() {
-	if (initialized) return;
-	initialized = true;
-	if (!app.isPackaged) return;
-	const userDataPath = app.getPath("userData");
-	let dbPath = path.join(userDataPath, "dev.sqlite3");
-	if (!fs.existsSync(userDataPath)) fs.mkdirSync(userDataPath, { recursive: true });
-	if (!fs.existsSync(dbPath)) logger.info(`Database will be created at ${dbPath} on first connect`);
-	process.env.DATABASE_URL = `file:${dbPath}`;
-	logger.info(`Database URL: ${process.env.DATABASE_URL}`);
+	timestamp: s.stdTimeFunctions.isoTime
+}), ae = !1;
+function oe() {
+	if (ae || (ae = !0, !t.isPackaged)) return;
+	let e = t.getPath("userData"), n = a.join(e, "dev.sqlite3");
+	o.existsSync(e) || o.mkdirSync(e, { recursive: !0 }), o.existsSync(n) || D.info(`Database will be created at ${n} on first connect`);
+	let r = `file:${n.replace(/\\/g, "/")}`;
+	process.env.DATABASE_URL = r, D.info(`Database URL: ${process.env.DATABASE_URL}`);
 }
 //#endregion
 //#region src/shared/errors.ts
-var errors_exports = /* @__PURE__ */ __exportAll({
-	BusinessRuleError: () => BusinessRuleError,
-	ConflictError: () => ConflictError,
-	DomainError: () => DomainError,
-	NotFoundError: () => NotFoundError,
-	ValidationError: () => ValidationError
-});
-var DomainError = class extends Error {};
-var NotFoundError = class extends DomainError {
+var se = /* @__PURE__ */ ie({
+	BusinessRuleError: () => M,
+	ConflictError: () => j,
+	DomainError: () => O,
+	NotFoundError: () => k,
+	ValidationError: () => A
+}), O = class extends Error {}, k = class extends O {
 	code = "NOT_FOUND";
-	constructor(entity, id) {
-		super(id ? `${entity} no encontrado (${id})` : `${entity} no encontrado`);
-		this.name = "NotFoundError";
+	constructor(e, t) {
+		super(t ? `${e} no encontrado (${t})` : `${e} no encontrado`), this.name = "NotFoundError";
 	}
-};
-var ValidationError = class extends DomainError {
+}, A = class extends O {
 	code = "VALIDATION";
 	errors;
-	constructor(message, errors) {
-		super(message);
-		this.name = "ValidationError";
-		this.errors = errors || [];
+	constructor(e, t) {
+		super(e), this.name = "ValidationError", this.errors = t || [];
 	}
-};
-var ConflictError = class extends DomainError {
+}, j = class extends O {
 	code = "CONFLICT";
-	constructor(message) {
-		super(message);
-		this.name = "ConflictError";
+	constructor(e) {
+		super(e), this.name = "ConflictError";
 	}
-};
-var BusinessRuleError = class extends DomainError {
+}, M = class extends O {
 	code = "BUSINESS_RULE";
-	constructor(message) {
-		super(message);
-		this.name = "BusinessRuleError";
+	constructor(e) {
+		super(e), this.name = "BusinessRuleError";
 	}
-};
-//#endregion
-//#region src/domain/value-objects/Money.ts
-var decimalRatio = (value) => {
-	if (!Number.isFinite(value)) throw new ValidationError("Money amount must be a finite number");
-	const formatted = value.toString().toLowerCase();
-	const exponentIndex = formatted.indexOf("e");
-	const mantissa = exponentIndex === -1 ? formatted : formatted.slice(0, exponentIndex);
-	const exponent = exponentIndex === -1 ? 0 : Number(formatted.slice(exponentIndex + 1));
-	const negative = mantissa.startsWith("-");
-	const unsignedMantissa = negative ? mantissa.slice(1) : mantissa;
-	const decimalIndex = unsignedMantissa.indexOf(".");
-	const whole = decimalIndex === -1 ? unsignedMantissa : unsignedMantissa.slice(0, decimalIndex);
-	const fraction = decimalIndex === -1 ? "" : unsignedMantissa.slice(decimalIndex + 1);
-	const digits = `${whole}${fraction}`;
-	if (!digits || !Number.isInteger(exponent) || [...digits].some((digit) => digit < "0" || digit > "9")) throw new ValidationError("Money amount must be a finite number");
-	let numerator = BigInt(digits) * (negative ? -1n : 1n);
-	const scale = fraction.length - exponent;
-	let denominator = 1n;
-	if (scale > 0) denominator = 10n ** BigInt(scale);
-	else if (scale < 0) numerator *= 10n ** BigInt(-scale);
-	return {
-		numerator,
-		denominator
+}, ce = (e) => {
+	if (!Number.isFinite(e)) throw new A("Money amount must be a finite number");
+	let t = e.toString().toLowerCase(), n = t.indexOf("e"), r = n === -1 ? t : t.slice(0, n), i = n === -1 ? 0 : Number(t.slice(n + 1)), a = r.startsWith("-"), o = a ? r.slice(1) : r, s = o.indexOf("."), c = s === -1 ? o : o.slice(0, s), l = s === -1 ? "" : o.slice(s + 1), u = `${c}${l}`;
+	if (!u || !Number.isInteger(i) || [...u].some((e) => e < "0" || e > "9")) throw new A("Money amount must be a finite number");
+	let d = BigInt(u) * (a ? -1n : 1n), f = l.length - i, p = 1n;
+	return f > 0 ? p = 10n ** BigInt(f) : f < 0 && (d *= 10n ** BigInt(-f)), {
+		numerator: d,
+		denominator: p
 	};
-};
-var roundHalfUp = (numerator, denominator) => {
-	if (denominator <= 0n) throw new ValidationError("Ratio denominator must be positive");
-	if (numerator < 0n) return -roundHalfUp(-numerator, denominator);
-	return (numerator + denominator / 2n) / denominator;
-};
-var Money = class Money {
+}, le = (e, t) => {
+	if (t <= 0n) throw new A("Ratio denominator must be positive");
+	return e < 0n ? -le(-e, t) : (e + t / 2n) / t;
+}, N = class e {
 	_cents;
-	constructor(cents) {
-		this._cents = cents;
+	constructor(e) {
+		this._cents = e;
 	}
-	static create(amount) {
-		if (amount < 0) throw new ValidationError("Money amount cannot be negative");
-		return Money.fromSignedAmount(amount);
+	static create(t) {
+		if (t < 0) throw new A("Money amount cannot be negative");
+		return e.fromSignedAmount(t);
 	}
-	static fromSignedAmount(amount) {
-		const ratio = decimalRatio(amount);
-		return new Money(roundHalfUp(ratio.numerator * 100n, ratio.denominator));
+	static fromSignedAmount(t) {
+		let n = ce(t);
+		return new e(le(n.numerator * 100n, n.denominator));
 	}
 	static zero() {
-		return new Money(0n);
+		return new e(0n);
 	}
-	static fromCents(cents) {
-		const integerCents = Money.toIntegerCents(cents);
-		if (integerCents < 0n) throw new ValidationError("Cents cannot be negative");
-		return new Money(integerCents);
+	static fromCents(t) {
+		let n = e.toIntegerCents(t);
+		if (n < 0n) throw new A("Cents cannot be negative");
+		return new e(n);
 	}
-	static fromSignedCents(cents) {
-		return new Money(Money.toIntegerCents(cents));
+	static fromSignedCents(t) {
+		return new e(e.toIntegerCents(t));
 	}
-	static ratioFromNumber(value) {
-		return decimalRatio(value);
+	static ratioFromNumber(e) {
+		return ce(e);
 	}
-	static toIntegerCents(cents) {
-		if (typeof cents === "bigint") return cents;
-		if (!Number.isSafeInteger(cents)) throw new ValidationError("Cents must be a safe integer");
-		return BigInt(cents);
+	static toIntegerCents(e) {
+		if (typeof e == "bigint") return e;
+		if (!Number.isSafeInteger(e)) throw new A("Cents must be a safe integer");
+		return BigInt(e);
 	}
 	get value() {
 		return this.toNumber();
@@ -157,70 +116,65 @@ var Money = class Money {
 	get cents() {
 		return this._cents;
 	}
-	add(other) {
-		return new Money(this._cents + other._cents);
+	add(t) {
+		return new e(this._cents + t._cents);
 	}
-	subtract(other) {
-		if (other._cents > this._cents) throw new ValidationError("Cannot subtract a larger amount");
-		return new Money(this._cents - other._cents);
+	subtract(t) {
+		if (t._cents > this._cents) throw new A("Cannot subtract a larger amount");
+		return new e(this._cents - t._cents);
 	}
-	multiply(factor) {
-		const ratio = decimalRatio(factor);
-		if (ratio.numerator < 0n) throw new ValidationError("Multiplication factor cannot be negative");
-		return this.multiplyRatio(ratio.numerator, ratio.denominator);
+	multiply(e) {
+		let t = ce(e);
+		if (t.numerator < 0n) throw new A("Multiplication factor cannot be negative");
+		return this.multiplyRatio(t.numerator, t.denominator);
 	}
-	multiplyRatio(numerator, denominator) {
-		if (numerator < 0n) throw new ValidationError("Multiplication factor cannot be negative");
-		return new Money(roundHalfUp(this._cents * numerator, denominator));
+	multiplyRatio(t, n) {
+		if (t < 0n) throw new A("Multiplication factor cannot be negative");
+		return new e(le(this._cents * t, n));
 	}
-	subtractSigned(other) {
-		return new Money(this._cents - other._cents);
+	subtractSigned(t) {
+		return new e(this._cents - t._cents);
 	}
-	equals(other) {
-		return this._cents === other._cents;
+	equals(e) {
+		return this._cents === e._cents;
 	}
-	isGreaterThan(other) {
-		return this._cents > other._cents;
+	isGreaterThan(e) {
+		return this._cents > e._cents;
 	}
-	isLessThan(other) {
-		return this._cents < other._cents;
+	isLessThan(e) {
+		return this._cents < e._cents;
 	}
 	toString() {
-		const sign = this._cents < 0n ? "-" : "";
-		const absoluteCents = this._cents < 0n ? -this._cents : this._cents;
-		return `${sign}${absoluteCents / 100n}.${(absoluteCents % 100n).toString().padStart(2, "0")}`;
+		let e = this._cents < 0n ? "-" : "", t = this._cents < 0n ? -this._cents : this._cents;
+		return `${e}${t / 100n}.${(t % 100n).toString().padStart(2, "0")}`;
 	}
 	toNumber() {
-		if (this._cents > BigInt(Number.MAX_SAFE_INTEGER) || this._cents < BigInt(Number.MIN_SAFE_INTEGER)) throw new ValidationError("Money amount exceeds the safe number range");
+		if (this._cents > BigInt(2 ** 53 - 1) || this._cents < BigInt(-(2 ** 53 - 1))) throw new A("Money amount exceeds the safe number range");
 		return Number(this._cents) / 100;
 	}
-};
-//#endregion
-//#region src/shared/moneyCodec.ts
-var DISCOUNT_PERCENT_SCALE = 1000000n;
-function toMinorUnits(amount) {
-	const minorUnits = Money.fromSignedAmount(amount).cents;
-	if (minorUnits > BigInt(Number.MAX_SAFE_INTEGER) || minorUnits < BigInt(Number.MIN_SAFE_INTEGER)) throw new RangeError("El importe excede el rango seguro de unidades menores.");
-	return minorUnits;
+}, ue = 1000000n;
+function P(e) {
+	let t = N.fromSignedAmount(e).cents;
+	if (t > BigInt(2 ** 53 - 1) || t < BigInt(-(2 ** 53 - 1))) throw RangeError("El importe excede el rango seguro de unidades menores.");
+	return t;
 }
-function fromMinorUnits(amount) {
-	return Money.fromSignedCents(amount).toNumber();
+function F(e) {
+	return N.fromSignedCents(e).toNumber();
 }
-function toScaledPercent(value) {
-	if (!Number.isFinite(value) || value < 0) throw new Error("El porcentaje debe ser finito y no negativo.");
-	const { numerator, denominator } = Money.ratioFromNumber(value);
-	const scaledValue = (numerator * DISCOUNT_PERCENT_SCALE + denominator / 2n) / denominator;
-	if (scaledValue > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError("El porcentaje excede el rango seguro de almacenamiento.");
-	return scaledValue;
+function de(e) {
+	if (!Number.isFinite(e) || e < 0) throw Error("El porcentaje debe ser finito y no negativo.");
+	let { numerator: t, denominator: n } = N.ratioFromNumber(e), r = (t * ue + n / 2n) / n;
+	if (r > BigInt(2 ** 53 - 1)) throw RangeError("El porcentaje excede el rango seguro de almacenamiento.");
+	return r;
 }
-function fromScaledPercent(value) {
-	const scaledValue = typeof value === "bigint" ? value : BigInt(value);
-	if (scaledValue < 0n || scaledValue > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("El porcentaje almacenado está fuera del rango seguro.");
-	return Number(scaledValue) / Number(DISCOUNT_PERCENT_SCALE);
+function fe(e) {
+	let t = typeof e == "bigint" ? e : BigInt(e);
+	if (t < 0n || t > BigInt(2 ** 53 - 1)) throw Error("El porcentaje almacenado está fuera del rango seguro.");
+	return Number(t) / Number(ue);
 }
 //#endregion
 //#region src/infrastructure/persistence/moneyMappers.ts
-var monetaryFields = /* @__PURE__ */ new Set([
+var pe = /* @__PURE__ */ new Set([
 	"price_purchase",
 	"price_sale",
 	"opening_amount",
@@ -237,802 +191,867 @@ var monetaryFields = /* @__PURE__ */ new Set([
 	"discount_amount",
 	"final_unit_price",
 	"total_amount",
+	"paid_amount",
+	"amount",
 	"unit_cost",
 	"min_purchase_amount",
 	"value"
-]);
-var isPercentageValue = (key, parent) => key === "value" && parent.type === "PERCENTAGE" || key === "discount_value" && parent.discount_type === "PERCENTAGE";
-function fromPrismaMoney(value) {
-	if (Array.isArray(value)) return value.map((entry) => fromPrismaMoney(entry));
-	if (value === null || typeof value !== "object" || value instanceof Date) return value;
-	const record = value;
-	const mapped = {};
-	for (const [key, current] of Object.entries(record)) if (typeof current === "bigint") if (isPercentageValue(key, record)) mapped[key] = fromScaledPercent(current);
-	else if (monetaryFields.has(key)) mapped[key] = fromMinorUnits(current);
-	else mapped[key] = current;
-	else mapped[key] = fromPrismaMoney(current);
-	return mapped;
+]), me = (e, t) => e === "value" && t.type === "PERCENTAGE" || e === "discount_value" && t.discount_type === "PERCENTAGE";
+function I(e) {
+	if (Array.isArray(e)) return e.map((e) => I(e));
+	if (typeof e != "object" || !e || e instanceof Date) return e;
+	let t = e, n = {};
+	for (let [e, r] of Object.entries(t)) typeof r == "bigint" ? me(e, t) ? n[e] = fe(r) : pe.has(e) ? n[e] = F(r) : n[e] = r : n[e] = I(r);
+	return n;
 }
-function toPrismaMoney(value) {
-	if (Array.isArray(value)) return value.map((entry) => toPrismaMoney(entry));
-	if (value === null || typeof value !== "object" || value instanceof Date) return value;
-	const record = value;
-	const mapped = {};
-	for (const [key, current] of Object.entries(record)) if (typeof current === "number") if (isPercentageValue(key, record)) mapped[key] = toScaledPercent(current);
-	else if (monetaryFields.has(key)) mapped[key] = toMinorUnits(current);
-	else mapped[key] = current;
-	else mapped[key] = toPrismaMoney(current);
-	return mapped;
+function he(e) {
+	if (Array.isArray(e)) return e.map((e) => he(e));
+	if (typeof e != "object" || !e || e instanceof Date) return e;
+	let t = e, n = {};
+	for (let [e, r] of Object.entries(t)) typeof r == "number" ? me(e, t) ? n[e] = de(r) : pe.has(e) ? n[e] = P(r) : n[e] = r : n[e] = he(r);
+	return n;
 }
 //#endregion
 //#region src/infrastructure/persistence/PrismaProductRepository.ts
-var PrismaProductRepository = class {
+var ge = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
-	async findAll(search, categoryId) {
-		const where = {};
-		if (search) where.OR = [
-			{ name: {
-				contains: search,
-				mode: "insensitive"
-			} },
-			{ sku: {
-				contains: search,
-				mode: "insensitive"
-			} },
-			{ description: {
-				contains: search,
-				mode: "insensitive"
-			} }
-		];
-		if (categoryId) where.category_id = categoryId;
-		return fromPrismaMoney(await this.prisma.product.findMany({
-			where,
+	async findAll(e, t) {
+		let n = {};
+		return e && (n.OR = [
+			{ name: { contains: e } },
+			{ sku: { contains: e } },
+			{ description: { contains: e } }
+		]), t && (n.category_id = t), I(await this.prisma.product.findMany({
+			where: n,
 			select: {
-				id: true,
-				sku: true,
-				name: true,
-				description: true,
-				price_sale: true,
-				price_purchase: true,
-				stock: true,
-				min_stock: true,
-				created_at: true,
-				updated_at: true,
-				category_id: true,
-				supplier_id: true,
+				id: !0,
+				sku: !0,
+				name: !0,
+				description: !0,
+				price_sale: !0,
+				price_purchase: !0,
+				stock: !0,
+				min_stock: !0,
+				created_at: !0,
+				updated_at: !0,
+				category_id: !0,
+				supplier_id: !0,
 				category: { select: {
-					id: true,
-					name: true
+					id: !0,
+					name: !0
 				} },
 				supplier: { select: {
-					id: true,
-					name: true
+					id: !0,
+					name: !0
 				} }
 			},
 			orderBy: { created_at: "desc" }
 		}));
 	}
-	async findById(id) {
-		return fromPrismaMoney(await this.prisma.product.findUnique({
-			where: { id },
+	async findById(e) {
+		return I(await this.prisma.product.findUnique({
+			where: { id: e },
 			include: {
-				category: true,
-				supplier: true
+				category: !0,
+				supplier: !0
 			}
 		}));
 	}
-	async findByIds(ids) {
-		return fromPrismaMoney(await this.prisma.product.findMany({ where: { id: { in: ids } } }));
+	async findByIds(e) {
+		return I(await this.prisma.product.findMany({ where: { id: { in: e } } }));
 	}
-	async findBySku(sku) {
-		return fromPrismaMoney(await this.prisma.product.findUnique({ where: { sku } }));
+	async findBySku(e) {
+		return I(await this.prisma.product.findUnique({ where: { sku: e } }));
 	}
 	async findLowStock() {
-		return fromPrismaMoney(await this.prisma.product.findMany({
+		return I(await this.prisma.product.findMany({
 			where: { stock: { lte: this.prisma.product.fields.min_stock } },
-			include: { category: true },
+			include: { category: !0 },
 			orderBy: { stock: "asc" }
 		}));
 	}
-	async create(data) {
-		const initialStock = data.stock || 0;
-		return fromPrismaMoney(await this.prisma.product.create({ data: {
-			sku: data.sku,
-			name: data.name,
-			price_sale: toMinorUnits(data.price_sale),
-			price_purchase: toMinorUnits(data.price_purchase),
-			description: data.description,
-			category_id: data.category_id,
-			supplier_id: data.supplier_id,
-			min_stock: data.min_stock,
-			stock: initialStock
+	async create(e) {
+		let t = e.stock || 0;
+		return I(await this.prisma.product.create({ data: {
+			sku: e.sku,
+			name: e.name,
+			price_sale: P(e.price_sale),
+			price_purchase: P(e.price_purchase),
+			description: e.description,
+			category_id: e.category_id,
+			supplier_id: e.supplier_id,
+			min_stock: e.min_stock,
+			stock: t
 		} }));
 	}
-	async update(id, data) {
-		return fromPrismaMoney(await this.prisma.product.update({
-			where: { id },
-			data: toPrismaMoney(data),
+	async update(e, t) {
+		return I(await this.prisma.product.update({
+			where: { id: e },
+			data: he(t),
 			include: {
-				category: true,
-				supplier: true
+				category: !0,
+				supplier: !0
 			}
 		}));
 	}
-	async delete(id) {
-		await this.prisma.product.delete({ where: { id } });
+	async delete(e) {
+		await this.prisma.product.delete({ where: { id: e } });
 	}
-	async getSalesCount(id) {
-		return this.prisma.saleItem.count({ where: { product_id: id } });
+	async getSalesCount(e) {
+		return this.prisma.saleItem.count({ where: { product_id: e } });
 	}
-	async updateStock(id, delta) {
-		if (delta < 0) {
+	async updateStock(e, t) {
+		if (t < 0) {
 			if ((await this.prisma.product.updateMany({
 				where: {
-					id,
-					stock: { gte: Math.abs(delta) }
+					id: e,
+					stock: { gte: Math.abs(t) }
 				},
-				data: { stock: { increment: delta } }
-			})).count === 0) throw new BusinessRuleError("Stock insuficiente");
+				data: { stock: { increment: t } }
+			})).count === 0) throw new M("Stock insuficiente");
 		} else await this.prisma.product.update({
-			where: { id },
-			data: { stock: { increment: delta } }
+			where: { id: e },
+			data: { stock: { increment: t } }
 		});
 	}
-	async createMovement(data) {
-		await this.prisma.inventoryMovement.create({ data });
+	async createMovement(e) {
+		await this.prisma.inventoryMovement.create({ data: e });
 	}
-	async getMovements(productId, limit = 50) {
+	async getMovements(e, t = 50) {
 		return this.prisma.inventoryMovement.findMany({
-			where: { product_id: productId },
+			where: { product_id: e },
 			orderBy: { created_at: "desc" },
-			take: limit
+			take: t
 		});
 	}
-};
-//#endregion
-//#region src/infrastructure/persistence/PrismaClientRepository.ts
-var PrismaClientRepository = class {
-	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	async getInventoryValuation() {
+		let e = await this.prisma.product.findMany({ select: {
+			stock: !0,
+			price_purchase: !0,
+			price_sale: !0
+		} }), t = (e) => Math.round(e * 100) / 100, n = 0, r = 0, i = 0;
+		for (let t of e) {
+			if (t.stock <= 0) continue;
+			n += t.stock;
+			let e = F(t.price_purchase), a = F(t.price_sale);
+			r += t.stock * e, i += t.stock * a;
+		}
+		return {
+			units_in_stock: n,
+			cost_value: t(r),
+			potential_revenue: t(i)
+		};
 	}
-	async findAll(search) {
-		const where = search ? { OR: [
-			{ dni: {
-				contains: search,
-				mode: "insensitive"
-			} },
-			{ name: {
-				contains: search,
-				mode: "insensitive"
-			} },
-			{ code: {
-				contains: search,
-				mode: "insensitive"
-			} },
-			{ tax_id: {
-				contains: search,
-				mode: "insensitive"
-			} }
+}, _e = class {
+	prisma;
+	constructor(e) {
+		this.prisma = e;
+	}
+	async findAll(e) {
+		let t = e ? { OR: [
+			{ dni: { contains: e } },
+			{ name: { contains: e } },
+			{ code: { contains: e } },
+			{ tax_id: { contains: e } }
 		] } : {};
 		return this.prisma.client.findMany({
-			where,
+			where: t,
 			orderBy: { created_at: "desc" }
 		});
 	}
-	async findById(id) {
-		return this.prisma.client.findUnique({ where: { id } });
+	async findById(e) {
+		return this.prisma.client.findUnique({ where: { id: e } });
 	}
-	async findByDni(dni) {
-		return this.prisma.client.findFirst({ where: { dni } });
+	async findByDni(e) {
+		return this.prisma.client.findFirst({ where: { dni: e } });
 	}
-	async findByCode(code) {
-		return this.prisma.client.findFirst({ where: { code } });
+	async findByCode(e) {
+		return this.prisma.client.findFirst({ where: { code: e } });
 	}
-	async findByTaxId(taxId) {
-		return this.prisma.client.findFirst({ where: { tax_id: taxId } });
+	async findByTaxId(e) {
+		return this.prisma.client.findFirst({ where: { tax_id: e } });
 	}
-	async create(data) {
-		return this.prisma.client.create({ data });
+	async create(e) {
+		return this.prisma.client.create({ data: e });
 	}
-	async update(id, data) {
+	async update(e, t) {
 		return this.prisma.client.update({
-			where: { id },
-			data
+			where: { id: e },
+			data: t
 		});
 	}
-	async delete(id) {
-		await this.prisma.client.delete({ where: { id } });
+	async delete(e) {
+		await this.prisma.client.delete({ where: { id: e } });
 	}
-	async getSalesCount(id) {
-		return this.prisma.sale.count({ where: { client_id: id } });
+	async getSalesCount(e) {
+		return this.prisma.sale.count({ where: { client_id: e } });
 	}
 };
 //#endregion
 //#region src/shared/helpers.ts
-/**
-* Helpers DRY para evitar patrones repetidos en servicios y repositorios.
-*/
-/**
-* Construye un filtro de fecha para consultas Prisma.
-* Ej: buildDateFilter(startDate, endDate) => { created_at: { gte: ..., lte: ... } }
-*/
-function buildDateFilter(field, startDate, endDate) {
-	if (!startDate && !endDate) return {};
-	const filter = {};
-	if (startDate) filter[field] = {
-		...filter[field] || {},
-		gte: startDate
-	};
-	if (endDate) filter[field] = {
-		...filter[field] || {},
-		lte: endDate
-	};
-	return filter;
+function L(e, t, n) {
+	if (!t && !n) return {};
+	let r = {};
+	return t && (r[e] = {
+		...r[e] || {},
+		gte: t
+	}), n && (r[e] = {
+		...r[e] || {},
+		lte: n
+	}), r;
 }
-/**
-* Busca una entidad por su función finder y lanza NotFoundError si no existe.
-*/
-async function findOrThrow(finder, entityName, id) {
-	const result = await finder();
-	if (!result) {
-		const { NotFoundError } = await Promise.resolve().then(() => errors_exports);
-		throw new NotFoundError(entityName, id);
+async function R(e, t, n) {
+	let r = await e();
+	if (!r) {
+		let { NotFoundError: e } = await Promise.resolve().then(() => se);
+		throw new e(t, n);
 	}
-	return result;
+	return r;
 }
 //#endregion
 //#region src/infrastructure/persistence/PrismaSaleRepository.ts
-var PrismaSaleRepository = class {
+var ve = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
-	async findAll(filter) {
-		const where = {};
-		Object.assign(where, buildDateFilter("created_at", filter?.startDate, filter?.endDate));
-		if (filter?.clientId) where.client_id = filter.clientId;
-		if (filter?.cashRegisterId) where.cash_register_id = filter.cashRegisterId;
-		return fromPrismaMoney(await this.prisma.sale.findMany({
-			where,
+	async findAll(e) {
+		let t = {};
+		return Object.assign(t, L("created_at", e?.startDate, e?.endDate)), e?.clientId && (t.client_id = e.clientId), e?.cashRegisterId && (t.cash_register_id = e.cashRegisterId), I(await this.prisma.sale.findMany({
+			where: t,
 			select: {
-				id: true,
-				total: true,
-				subtotal: true,
-				tax_amount: true,
-				payment_method: true,
-				created_at: true,
-				updated_at: true,
-				cash_register_id: true,
-				client_id: true,
+				id: !0,
+				total: !0,
+				subtotal: !0,
+				tax_amount: !0,
+				payment_method: !0,
+				created_at: !0,
+				updated_at: !0,
+				cash_register_id: !0,
+				client_id: !0,
 				client: { select: {
-					id: true,
-					name: true,
-					dni: true
+					id: !0,
+					name: !0,
+					dni: !0
 				} },
 				cash_register: { select: {
-					id: true,
-					opened_at: true,
-					opening_amount: true
+					id: !0,
+					opened_at: !0,
+					opening_amount: !0
 				} },
-				_count: { select: { items: true } }
+				items: { select: {
+					id: !0,
+					quantity: !0,
+					unit_price: !0,
+					product: { select: {
+						id: !0,
+						name: !0
+					} }
+				} }
 			},
 			orderBy: { created_at: "desc" }
 		}));
 	}
-	async findById(id) {
-		return fromPrismaMoney(await this.prisma.sale.findUnique({
-			where: { id },
+	async findById(e) {
+		return I(await this.prisma.sale.findUnique({
+			where: { id: e },
 			include: {
-				items: { include: { product: true } },
-				client: true,
-				cash_register: true
+				items: { include: { product: !0 } },
+				client: !0,
+				cash_register: !0
 			}
 		}));
 	}
 	async findToday() {
-		const startOfDay = /* @__PURE__ */ new Date();
-		startOfDay.setHours(0, 0, 0, 0);
-		const endOfDay = /* @__PURE__ */ new Date();
-		endOfDay.setHours(23, 59, 59, 999);
-		return fromPrismaMoney(await this.prisma.sale.findMany({
+		let e = /* @__PURE__ */ new Date();
+		e.setHours(0, 0, 0, 0);
+		let t = /* @__PURE__ */ new Date();
+		return t.setHours(23, 59, 59, 999), I(await this.prisma.sale.findMany({
 			where: { created_at: {
-				gte: startOfDay,
-				lte: endOfDay
+				gte: e,
+				lte: t
 			} },
 			include: {
-				client: true,
-				cash_register: true
+				client: !0,
+				cash_register: !0
 			},
 			orderBy: { created_at: "desc" }
 		}));
 	}
 	async findLast() {
-		return fromPrismaMoney(await this.prisma.sale.findFirst({
+		return I(await this.prisma.sale.findFirst({
 			orderBy: { created_at: "desc" },
-			include: { items: true }
+			include: { items: !0 }
 		}));
 	}
-	async getStats(startDate, endDate) {
-		const where = {};
-		Object.assign(where, buildDateFilter("created_at", startDate, endDate));
-		const stats = await this.prisma.sale.aggregate({
-			where,
-			_count: { id: true },
-			_sum: { total: true },
-			_avg: { total: true }
-		});
-		const totalRevenue = stats._sum.total ?? 0n;
+	async getStats(e, t) {
+		let n = {};
+		Object.assign(n, L("created_at", e, t));
+		let r = await this.prisma.sale.aggregate({
+			where: n,
+			_count: { id: !0 },
+			_sum: { total: !0 },
+			_avg: { total: !0 }
+		}), i = r._sum.total ?? 0n;
 		return {
-			totalSales: stats._count.id,
-			totalRevenue: fromMinorUnits(totalRevenue),
-			averageSale: stats._count.id > 0 ? Money.fromSignedCents(totalRevenue).multiply(1 / stats._count.id).toNumber() : 0
+			totalSales: r._count.id,
+			totalRevenue: F(i),
+			averageSale: r._count.id > 0 ? N.fromSignedCents(i).multiply(1 / r._count.id).toNumber() : 0
 		};
 	}
-	async registerSale(input) {
-		return this.prisma.$transaction(async (tx) => {
-			const sale = await tx.sale.create({ data: {
-				cash_register_id: input.cash_register_id,
-				client_id: input.client_id,
-				subtotal: toMinorUnits(input.subtotal),
-				tax_amount: toMinorUnits(input.tax_amount),
-				total: toMinorUnits(input.total),
-				discount_total: toMinorUnits(input.discount_total || 0),
-				payment_method: input.payment_method,
-				exchange_rate: input.exchange_rate || 0
+	async registerSale(e) {
+		return this.prisma.$transaction(async (t) => {
+			let n = await t.sale.create({ data: {
+				cash_register_id: e.cash_register_id,
+				client_id: e.client_id,
+				subtotal: P(e.subtotal),
+				tax_amount: P(e.tax_amount),
+				total: P(e.total),
+				discount_total: P(e.discount_total || 0),
+				payment_method: e.payment_method,
+				exchange_rate: e.exchange_rate || 0
 			} });
-			for (const item of input.items) {
-				const persistedItem = toPrismaMoney(item);
-				await tx.saleItem.create({ data: {
-					sale_id: sale.id,
-					product_id: item.product_id,
-					quantity: item.quantity,
-					...persistedItem,
-					discount_name: item.discount_name ?? null,
-					discount_type: item.discount_type ?? null,
-					discount_value: persistedItem.discount_value ?? null,
-					discount_amount: persistedItem.discount_amount ?? 0n,
-					final_unit_price: persistedItem.final_unit_price ?? null
-				} });
-				if ((await tx.product.updateMany({
+			for (let r of e.items) {
+				let e = he(r);
+				if (await t.saleItem.create({ data: {
+					sale_id: n.id,
+					product_id: r.product_id,
+					quantity: r.quantity,
+					...e,
+					discount_name: r.discount_name ?? null,
+					discount_type: r.discount_type ?? null,
+					discount_value: e.discount_value ?? null,
+					discount_amount: e.discount_amount ?? 0n,
+					final_unit_price: e.final_unit_price ?? null
+				} }), (await t.product.updateMany({
 					where: {
-						id: item.product_id,
-						stock: { gte: item.quantity }
+						id: r.product_id,
+						stock: { gte: r.quantity }
 					},
-					data: { stock: { decrement: item.quantity } }
-				})).count === 0) throw new BusinessRuleError(`Stock insuficiente para el producto ${item.product_id}`);
-				await tx.inventoryMovement.create({ data: {
-					product_id: item.product_id,
+					data: { stock: { decrement: r.quantity } }
+				})).count === 0) throw new M(`Stock insuficiente para el producto ${r.product_id}`);
+				await t.inventoryMovement.create({ data: {
+					product_id: r.product_id,
 					type: "SALIDA",
-					quantity: item.quantity,
+					quantity: r.quantity,
 					reason: "VENTA"
 				} });
 			}
-			await tx.cashRegister.update({
-				where: { id: input.cash_register_id },
-				data: { total_sales: { increment: toMinorUnits(input.total) } }
-			});
-			return sale.id;
+			return await t.cashRegister.update({
+				where: { id: e.cash_register_id },
+				data: { total_sales: { increment: P(e.total) } }
+			}), n.id;
 		});
 	}
-	async cancelSale(saleId) {
-		const sale = await this.prisma.sale.findUnique({
-			where: { id: saleId },
-			include: { items: true }
+	async cancelSale(e) {
+		let t = await this.prisma.sale.findUnique({
+			where: { id: e },
+			include: { items: !0 }
 		});
-		if (!sale) throw new Error("Venta no encontrada");
-		await this.prisma.$transaction(async (tx) => {
-			for (const item of sale.items) {
-				await tx.product.update({
-					where: { id: item.product_id },
-					data: { stock: { increment: item.quantity } }
-				});
-				await tx.inventoryMovement.create({ data: {
-					product_id: item.product_id,
-					type: "ENTRADA",
-					quantity: item.quantity,
-					reason: "DEVOLUCION"
-				} });
-			}
-			await tx.cashRegister.update({
-				where: { id: sale.cash_register_id },
-				data: { total_sales: { decrement: sale.total } }
-			});
-			await tx.sale.delete({ where: { id: saleId } });
+		if (!t) throw Error("Venta no encontrada");
+		await this.prisma.$transaction(async (n) => {
+			for (let e of t.items) await n.product.update({
+				where: { id: e.product_id },
+				data: { stock: { increment: e.quantity } }
+			}), await n.inventoryMovement.create({ data: {
+				product_id: e.product_id,
+				type: "ENTRADA",
+				quantity: e.quantity,
+				reason: "DEVOLUCION"
+			} });
+			await n.cashRegister.update({
+				where: { id: t.cash_register_id },
+				data: { total_sales: { decrement: t.total } }
+			}), await n.sale.delete({ where: { id: e } });
 		});
 	}
-};
-//#endregion
-//#region src/infrastructure/persistence/PrismaCashRegisterRepository.ts
-var PrismaCashRegisterRepository = class {
+}, ye = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
 	async findOpen() {
-		return fromPrismaMoney(await this.prisma.cashRegister.findFirst({
+		return I(await this.prisma.cashRegister.findFirst({
 			where: { closed_at: null },
 			orderBy: { opened_at: "desc" }
 		}));
 	}
-	async findById(id) {
-		return fromPrismaMoney(await this.prisma.cashRegister.findUnique({
-			where: { id },
+	async findById(e) {
+		return I(await this.prisma.cashRegister.findUnique({
+			where: { id: e },
 			include: { sales: { include: {
-				client: true,
-				items: { include: { product: true } }
+				client: !0,
+				items: { include: { product: !0 } }
 			} } }
 		}));
 	}
-	async findAll(startDate, endDate) {
-		const where = {};
-		Object.assign(where, buildDateFilter("opened_at", startDate, endDate));
-		return fromPrismaMoney(await this.prisma.cashRegister.findMany({
-			where,
-			include: { _count: { select: { sales: true } } },
+	async findAll(e, t) {
+		let n = {};
+		return Object.assign(n, L("opened_at", e, t)), I(await this.prisma.cashRegister.findMany({
+			where: n,
+			include: { _count: { select: { sales: !0 } } },
 			orderBy: { opened_at: "desc" }
 		}));
 	}
-	async create(openingAmount) {
+	async create(e) {
 		return this.prisma.cashRegister.create({ data: {
-			opening_amount: toMinorUnits(openingAmount),
+			opening_amount: P(e),
 			total_sales: 0n
-		} }).then((register) => fromPrismaMoney(register));
+		} }).then((e) => I(e));
 	}
-	async close(id, closingAmount, difference, status) {
+	async close(e, t, n, r) {
 		await this.prisma.cashRegister.update({
-			where: { id },
+			where: { id: e },
 			data: {
 				closed_at: /* @__PURE__ */ new Date(),
-				closing_amount: toMinorUnits(closingAmount),
-				difference: toMinorUnits(difference),
-				status
+				closing_amount: P(t),
+				difference: P(n),
+				status: r
 			}
 		});
 	}
-	async updateTotalSales(id, delta) {
+	async updateTotalSales(e, t) {
 		await this.prisma.cashRegister.update({
-			where: { id },
-			data: { total_sales: { increment: toMinorUnits(delta) } }
+			where: { id: e },
+			data: { total_sales: { increment: P(t) } }
 		});
 	}
-	async getSalesCount(id, since) {
+	async getSalesCount(e, t) {
 		return this.prisma.sale.count({ where: {
-			cash_register_id: id,
-			created_at: { gte: since }
+			cash_register_id: e,
+			created_at: { gte: t }
 		} });
 	}
-	async getDailySummary(registerId) {
-		const startOfDay = /* @__PURE__ */ new Date();
-		startOfDay.setHours(0, 0, 0, 0);
-		const endOfDay = /* @__PURE__ */ new Date();
-		endOfDay.setHours(23, 59, 59, 999);
-		const where = {
-			cash_register_id: registerId,
+	async getTotalInflow() {
+		let e = await this.prisma.cashRegister.aggregate({ _sum: {
+			opening_amount: !0,
+			total_sales: !0
+		} });
+		return F(e._sum.opening_amount ?? 0n) + F(e._sum.total_sales ?? 0n);
+	}
+	async getDailySummary(e) {
+		let t = /* @__PURE__ */ new Date();
+		t.setHours(0, 0, 0, 0);
+		let n = /* @__PURE__ */ new Date();
+		n.setHours(23, 59, 59, 999);
+		let r = {
+			cash_register_id: e,
 			created_at: {
-				gte: startOfDay,
-				lte: endOfDay
+				gte: t,
+				lte: n
 			}
-		};
-		const register = await this.prisma.cashRegister.findFirst({ where: {
-			id: registerId,
-			opened_at: { gte: startOfDay }
+		}, i = await this.prisma.cashRegister.findFirst({ where: {
+			id: e,
+			opened_at: { gte: t }
 		} });
-		if (!register) throw new Error("Caja no encontrada o no está abierta hoy.");
-		const salesStats = await this.prisma.sale.aggregate({
-			where,
-			_count: { id: true },
-			_sum: { total: true },
-			_avg: { total: true }
-		});
-		const salesByPayment = await this.prisma.sale.groupBy({
+		if (!i) throw Error("Caja no encontrada o no está abierta hoy.");
+		let a = await this.prisma.sale.aggregate({
+			where: r,
+			_count: { id: !0 },
+			_sum: { total: !0 },
+			_avg: { total: !0 }
+		}), o = await this.prisma.sale.groupBy({
 			by: ["payment_method"],
-			where,
-			_count: { id: true },
-			_sum: { total: true }
-		});
-		const totalRevenue = salesStats._sum.total ?? 0n;
+			where: r,
+			_count: { id: !0 },
+			_sum: { total: !0 }
+		}), s = a._sum.total ?? 0n;
 		return {
-			register: fromPrismaMoney(register),
-			totalSales: salesStats._count.id,
-			totalRevenue: fromMinorUnits(totalRevenue),
-			averageSale: salesStats._count.id > 0 ? Money.fromSignedCents(totalRevenue).multiply(1 / salesStats._count.id).toNumber() : 0,
-			salesByPayment: fromPrismaMoney(salesByPayment)
+			register: I(i),
+			totalSales: a._count.id,
+			totalRevenue: F(s),
+			averageSale: a._count.id > 0 ? N.fromSignedCents(s).multiply(1 / a._count.id).toNumber() : 0,
+			salesByPayment: I(o)
 		};
 	}
-};
-//#endregion
-//#region src/infrastructure/persistence/PrismaSupplierRepository.ts
-var PrismaSupplierRepository = class {
+}, be = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
-	async findAll(search) {
-		const where = {};
-		if (search) where.OR = [
-			{ name: {
-				contains: search,
-				mode: "insensitive"
-			} },
-			{ ruc: {
-				contains: search,
-				mode: "insensitive"
-			} },
-			{ email: {
-				contains: search,
-				mode: "insensitive"
-			} }
-		];
-		return this.prisma.supplier.findMany({
-			where,
+	async findAll(e) {
+		let t = {};
+		return e && (t.OR = [
+			{ name: { contains: e } },
+			{ ruc: { contains: e } },
+			{ email: { contains: e } }
+		]), this.prisma.supplier.findMany({
+			where: t,
 			include: { _count: { select: {
-				products: true,
-				purchases: true
+				products: !0,
+				purchases: !0
 			} } },
 			orderBy: { name: "asc" }
 		});
 	}
-	async findById(id) {
-		return await this.prisma.supplier.findUnique({
-			where: { id },
+	async findById(e) {
+		return I(await this.prisma.supplier.findUnique({
+			where: { id: e },
 			include: {
 				products: { select: {
-					id: true,
-					name: true,
-					sku: true,
-					stock: true
+					id: !0,
+					name: !0,
+					sku: !0,
+					stock: !0
 				} },
 				purchases: {
 					orderBy: { created_at: "desc" },
 					take: 10
 				}
 			}
-		});
+		}));
 	}
-	async findByRuc(ruc) {
-		return this.prisma.supplier.findFirst({ where: { ruc } });
+	async findByRuc(e) {
+		return this.prisma.supplier.findFirst({ where: { ruc: e } });
 	}
-	async create(data) {
-		return this.prisma.supplier.create({ data });
+	async create(e) {
+		return this.prisma.supplier.create({ data: e });
 	}
-	async update(id, data) {
+	async update(e, t) {
 		return this.prisma.supplier.update({
-			where: { id },
-			data
+			where: { id: e },
+			data: t
 		});
 	}
-	async delete(id) {
-		await this.prisma.supplier.delete({ where: { id } });
+	async delete(e) {
+		await this.prisma.supplier.delete({ where: { id: e } });
 	}
-	async hasProducts(id) {
-		return await this.prisma.product.count({ where: { supplier_id: id } }) > 0;
+	async hasProducts(e) {
+		return await this.prisma.product.count({ where: { supplier_id: e } }) > 0;
 	}
-	async hasPurchases(id) {
-		return await this.prisma.purchase.count({ where: { supplier_id: id } }) > 0;
+	async hasPurchases(e) {
+		return await this.prisma.purchase.count({ where: { supplier_id: e } }) > 0;
 	}
-};
-//#endregion
-//#region src/infrastructure/persistence/PrismaPurchaseRepository.ts
-var PrismaPurchaseRepository = class {
+	async getOutstandingPurchases(e) {
+		return I(await this.prisma.purchase.findMany({
+			where: {
+				supplier_id: e,
+				status: "RECEIVED",
+				payment_status: { not: "PAID" }
+			},
+			orderBy: { created_at: "asc" }
+		}));
+	}
+	async getAccountsPayable() {
+		let e = await this.prisma.purchase.groupBy({
+			by: ["supplier_id"],
+			where: {
+				status: "RECEIVED",
+				payment_status: { not: "PAID" }
+			},
+			_sum: {
+				total_amount: !0,
+				paid_amount: !0
+			},
+			_count: { id: !0 }
+		});
+		if (e.length === 0) return [];
+		let t = await this.prisma.supplier.findMany({
+			where: { id: { in: e.map((e) => e.supplier_id) } },
+			select: {
+				id: !0,
+				name: !0,
+				ruc: !0
+			}
+		}), n = new Map(t.map((e) => [e.id, e]));
+		return e.map((e) => {
+			let t = n.get(e.supplier_id), r = F((e._sum.total_amount ?? 0n) - (e._sum.paid_amount ?? 0n));
+			return {
+				supplier_id: e.supplier_id,
+				name: t?.name ?? `Proveedor #${e.supplier_id}`,
+				ruc: t?.ruc ?? null,
+				total_owed: Math.round(r * 100) / 100,
+				unpaid_purchases: e._count.id
+			};
+		}).filter((e) => e.total_owed > 0).sort((e, t) => t.total_owed - e.total_owed);
+	}
+	async registerPayment(e) {
+		return I(await this.prisma.supplierPayment.create({ data: {
+			supplier_id: e.supplier_id,
+			purchase_id: e.purchase_id ?? null,
+			amount: P(e.amount),
+			note: e.note ?? null,
+			created_by: e.created_by ?? null
+		} }));
+	}
+	async applyPaymentToPurchase(e, t) {
+		let n = await this.prisma.purchase.findUnique({
+			where: { id: e },
+			select: {
+				total_amount: !0,
+				paid_amount: !0
+			}
+		});
+		if (!n) return !1;
+		let r = n.total_amount - (n.paid_amount ?? 0n), i = P(t), a = i > r ? n.total_amount : (n.paid_amount ?? 0n) + i, o = a >= n.total_amount;
+		return await this.prisma.purchase.update({
+			where: { id: e },
+			data: {
+				paid_amount: a,
+				payment_status: o ? "PAID" : "UNPAID"
+			}
+		}), o;
+	}
+	async getTotalPaid() {
+		return F((await this.prisma.supplierPayment.aggregate({ _sum: { amount: !0 } }))._sum.amount ?? 0n);
+	}
+	async getPayments(e, t = 50) {
+		return I(await this.prisma.supplierPayment.findMany({
+			where: { supplier_id: e },
+			include: { purchase: { select: {
+				id: !0,
+				total_amount: !0
+			} } },
+			orderBy: { created_at: "desc" },
+			take: t
+		}));
+	}
+	async getPaymentsByPurchase(e) {
+		return I(await this.prisma.supplierPayment.findMany({
+			where: { purchase_id: e },
+			orderBy: { created_at: "asc" }
+		}));
+	}
+	async getPaymentsByIds(e) {
+		return e.length === 0 ? [] : I(await this.prisma.supplierPayment.findMany({
+			where: { id: { in: e } },
+			include: {
+				purchase: { select: {
+					id: !0,
+					created_at: !0
+				} },
+				supplier: { select: {
+					name: !0,
+					ruc: !0
+				} }
+			},
+			orderBy: { created_at: "asc" }
+		}));
+	}
+}, xe = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
-	async findAll(supplierId, status) {
-		const where = {};
-		if (supplierId) where.supplier_id = supplierId;
-		if (status) where.status = status;
-		return fromPrismaMoney(await this.prisma.purchase.findMany({
-			where,
+	async findAll(e, t) {
+		let n = {};
+		return e && (n.supplier_id = e), t && (n.status = t), I(await this.prisma.purchase.findMany({
+			where: n,
 			include: {
 				supplier: { select: {
-					id: true,
-					name: true,
-					ruc: true
+					id: !0,
+					name: !0,
+					ruc: !0
 				} },
 				items: { include: { product: { select: {
-					id: true,
-					name: true,
-					sku: true
+					id: !0,
+					name: !0,
+					sku: !0
 				} } } }
 			},
 			orderBy: { created_at: "desc" }
 		}));
 	}
-	async findById(id) {
-		return fromPrismaMoney(await this.prisma.purchase.findUnique({
-			where: { id },
+	async findById(e) {
+		return I(await this.prisma.purchase.findUnique({
+			where: { id: e },
 			include: {
-				supplier: true,
-				items: { include: { product: true } }
+				supplier: !0,
+				items: { include: { product: !0 } }
 			}
 		}));
 	}
-	async create(data) {
-		const totalAmount = data.items.reduce((sum, item) => sum + toMinorUnits(item.unit_cost) * BigInt(item.quantity), 0n);
-		return fromPrismaMoney(await this.prisma.purchase.create({
+	async create(e) {
+		let t = e.items.reduce((e, t) => e + P(t.unit_cost) * BigInt(t.quantity), 0n);
+		return I(await this.prisma.purchase.create({
 			data: {
-				supplier_id: data.supplier_id,
-				total_amount: totalAmount,
+				supplier_id: e.supplier_id,
+				total_amount: t,
 				status: "PENDING",
-				payment_status: data.payment_status || "UNPAID",
-				items: { create: data.items.map((item) => ({
-					product_id: item.product_id,
-					quantity: item.quantity,
-					unit_cost: toMinorUnits(item.unit_cost)
+				payment_status: e.payment_status || "UNPAID",
+				items: { create: e.items.map((e) => ({
+					product_id: e.product_id,
+					quantity: e.quantity,
+					unit_cost: P(e.unit_cost)
 				})) }
 			},
 			include: {
-				supplier: true,
-				items: { include: { product: true } }
+				supplier: !0,
+				items: { include: { product: !0 } }
 			}
 		}));
 	}
-	async receive(purchaseId) {
-		const purchase = await this.prisma.purchase.findUnique({
-			where: { id: purchaseId },
-			include: { items: { include: { product: true } } }
-		});
-		if (!purchase) throw new Error("Compra no encontrada");
-		if (purchase.status === "RECEIVED") throw new Error("Esta compra ya fue recibida");
-		if (purchase.status === "CANCELLED") throw new Error("No se puede recibir una compra cancelada");
-		await this.prisma.$transaction(async (tx) => {
-			for (const item of purchase.items) {
-				await tx.product.update({
-					where: { id: item.product_id },
-					data: {
-						stock: { increment: item.quantity },
-						price_purchase: item.unit_cost
-					}
-				});
-				await tx.inventoryMovement.create({ data: {
-					product_id: item.product_id,
-					type: "ENTRADA",
-					quantity: item.quantity,
-					reason: "COMPRA"
-				} });
+	async createReceivedWithoutStock(e) {
+		let t = e.items.reduce((e, t) => e + P(t.unit_cost) * BigInt(t.quantity), 0n);
+		return I(await this.prisma.purchase.create({
+			data: {
+				supplier_id: e.supplier_id,
+				total_amount: t,
+				paid_amount: 0n,
+				status: "RECEIVED",
+				payment_status: "UNPAID",
+				items: { create: e.items.map((e) => ({
+					product_id: e.product_id,
+					quantity: e.quantity,
+					unit_cost: P(e.unit_cost)
+				})) }
+			},
+			include: {
+				supplier: !0,
+				items: { include: { product: !0 } }
 			}
-			await tx.purchase.update({
-				where: { id: purchaseId },
+		}));
+	}
+	async receive(e) {
+		let t = await this.prisma.purchase.findUnique({
+			where: { id: e },
+			include: { items: { include: { product: !0 } } }
+		});
+		if (!t) throw Error("Compra no encontrada");
+		if (t.status === "RECEIVED") throw Error("Esta compra ya fue recibida");
+		if (t.status === "CANCELLED") throw Error("No se puede recibir una compra cancelada");
+		await this.prisma.$transaction(async (n) => {
+			for (let e of t.items) await n.product.update({
+				where: { id: e.product_id },
+				data: {
+					stock: { increment: e.quantity },
+					price_purchase: e.unit_cost
+				}
+			}), await n.inventoryMovement.create({ data: {
+				product_id: e.product_id,
+				type: "ENTRADA",
+				quantity: e.quantity,
+				reason: "COMPRA"
+			} });
+			await n.purchase.update({
+				where: { id: e },
 				data: { status: "RECEIVED" }
 			});
 		});
 	}
-	async cancel(purchaseId) {
-		const purchase = await this.prisma.purchase.findUnique({ where: { id: purchaseId } });
-		if (!purchase) throw new Error("Compra no encontrada");
-		if (purchase.status === "RECEIVED") throw new Error("No se puede cancelar una compra ya recibida");
-		if (purchase.status === "CANCELLED") throw new Error("Esta compra ya está cancelada");
+	async cancel(e) {
+		let t = await this.prisma.purchase.findUnique({ where: { id: e } });
+		if (!t) throw Error("Compra no encontrada");
+		if (t.status === "RECEIVED") throw Error("No se puede cancelar una compra ya recibida");
+		if (t.status === "CANCELLED") throw Error("Esta compra ya está cancelada");
 		await this.prisma.purchase.update({
-			where: { id: purchaseId },
+			where: { id: e },
 			data: { status: "CANCELLED" }
 		});
 	}
-	async updatePaymentStatus(purchaseId, paymentStatus) {
+	async updatePaymentStatus(e, t) {
 		await this.prisma.purchase.update({
-			where: { id: purchaseId },
-			data: { payment_status: paymentStatus }
+			where: { id: e },
+			data: { payment_status: t }
 		});
 	}
-};
-//#endregion
-//#region src/shared/schemas.ts
-var productSchema = z.object({
-	sku: z.string().min(1, "El SKU es obligatorio."),
-	name: z.string().min(1, "El nombre es obligatorio."),
-	description: z.string().optional(),
-	category_id: z.coerce.number().int().positive().optional().nullable(),
-	supplier_id: z.coerce.number().int().positive().optional().nullable(),
-	price_purchase: z.coerce.number().min(0, "El precio de compra no puede ser negativo."),
-	price_sale: z.coerce.number().min(0, "El precio de venta no puede ser negativo."),
-	stock: z.coerce.number().int().optional(),
-	min_stock: z.coerce.number().int().min(0).optional().default(10)
-});
-var saleItemSchema = z.object({
-	product_id: z.coerce.number().int().positive("El ID del producto es obligatorio."),
-	quantity: z.coerce.number().int().positive("La cantidad debe ser mayor a 0."),
-	unit_price: z.coerce.number().finite().min(0, "El precio unitario no puede ser negativo."),
-	discount_id: z.coerce.number().int().positive().optional()
-});
-var saleSchema = z.object({
-	cash_register_id: z.coerce.number().int().positive("El ID de la caja es obligatorio."),
-	client_id: z.coerce.number().int().positive().optional(),
-	client_dni: z.string().optional().nullable(),
-	client_name: z.string().optional().nullable(),
-	payment_method: z.enum(["CASH", "CARD"]).default("CASH"),
-	subtotal: z.coerce.number().finite().min(0).optional(),
-	discount_total: z.coerce.number().finite().min(0).optional(),
-	tax_amount: z.coerce.number().finite().min(0).optional(),
-	total: z.coerce.number().finite().min(0).optional(),
-	exchange_rate: z.coerce.number().finite().min(0).optional(),
-	items: z.array(saleItemSchema).min(1, "La venta debe tener al menos un producto.")
-});
-var taxSettingsSchema = z.object({
-	taxRate: z.number().finite().min(0).max(1),
-	taxType: z.enum([
+}, Se = d.object({
+	sku: d.string().min(1, "El SKU es obligatorio."),
+	name: d.string().min(1, "El nombre es obligatorio."),
+	description: d.string().optional(),
+	category_id: d.coerce.number().int().positive().optional().nullable(),
+	supplier_id: d.coerce.number().int().positive().optional().nullable(),
+	price_purchase: d.coerce.number().min(0, "El precio de compra no puede ser negativo."),
+	price_sale: d.coerce.number().min(0, "El precio de venta no puede ser negativo."),
+	stock: d.coerce.number().int().optional(),
+	min_stock: d.coerce.number().int().min(0).optional().default(10)
+}), Ce = d.object({
+	product_id: d.coerce.number().int().positive("El ID del producto es obligatorio."),
+	quantity: d.coerce.number().int().positive("La cantidad debe ser mayor a 0."),
+	unit_price: d.coerce.number().finite().min(0, "El precio unitario no puede ser negativo."),
+	discount_id: d.coerce.number().int().positive().optional()
+}), we = d.object({
+	cash_register_id: d.coerce.number().int().positive("El ID de la caja es obligatorio."),
+	client_id: d.coerce.number().int().positive().optional(),
+	client_dni: d.string().optional().nullable(),
+	client_name: d.string().optional().nullable(),
+	payment_method: d.enum(["CASH", "CARD"]).default("CASH"),
+	subtotal: d.coerce.number().finite().min(0).optional(),
+	discount_total: d.coerce.number().finite().min(0).optional(),
+	tax_amount: d.coerce.number().finite().min(0).optional(),
+	total: d.coerce.number().finite().min(0).optional(),
+	exchange_rate: d.coerce.number().finite().min(0).optional(),
+	items: d.array(Ce).min(1, "La venta debe tener al menos un producto.")
+}), Te = d.object({
+	taxRate: d.number().finite().min(0).max(1),
+	taxType: d.enum([
 		"none",
 		"iva",
 		"igv"
 	]),
-	taxIncluded: z.boolean()
+	taxIncluded: d.boolean()
 });
-z.object({ opening_amount: z.coerce.number().min(0, "El monto de apertura no puede ser negativo.") });
-z.object({
-	register_id: z.coerce.number().int().positive("El ID de la caja es obligatorio."),
-	closing_amount: z.coerce.number().min(0, "El monto de cierre no puede ser negativo.")
+d.object({ opening_amount: d.coerce.number().min(0, "El monto de apertura no puede ser negativo.") }), d.object({
+	register_id: d.coerce.number().int().positive("El ID de la caja es obligatorio."),
+	closing_amount: d.coerce.number().min(0, "El monto de cierre no puede ser negativo.")
 });
-var clientSchema = z.object({
-	dni: z.string().min(1, "El DNI/Documento es obligatorio."),
-	name: z.string().min(1, "El nombre es obligatorio."),
-	phone: z.string().optional().nullable(),
-	code: z.string().min(1, "El código de cliente es obligatorio."),
-	tax_id: z.string().optional().nullable()
+var Ee = d.object({
+	dni: d.string().min(1, "El DNI/Documento es obligatorio."),
+	name: d.string().min(1, "El nombre es obligatorio."),
+	phone: d.string().optional().nullable(),
+	code: d.string().min(1, "El código de cliente es obligatorio."),
+	tax_id: d.string().optional().nullable()
+}), De = d.object({ name: d.string().min(1, "El nombre de la categoría es obligatorio.").max(255) });
+d.object({
+	product_id: d.coerce.number().int().positive("El ID del producto es obligatorio."),
+	type: d.enum(["ENTRADA", "SALIDA"], { errorMap: () => ({ message: "El tipo debe ser ENTRADA o SALIDA." }) }),
+	quantity: d.coerce.number().int().positive("La cantidad debe ser mayor a 0.")
 });
-var categorySchema = z.object({ name: z.string().min(1, "El nombre de la categoría es obligatorio.").max(255) });
-z.object({
-	product_id: z.coerce.number().int().positive("El ID del producto es obligatorio."),
-	type: z.enum(["ENTRADA", "SALIDA"], { errorMap: () => ({ message: "El tipo debe ser ENTRADA o SALIDA." }) }),
-	quantity: z.coerce.number().int().positive("La cantidad debe ser mayor a 0.")
+var Oe = d.object({
+	name: d.string().min(1, "El nombre del proveedor es obligatorio."),
+	ruc: d.string().optional().nullable(),
+	phone: d.string().optional().nullable(),
+	email: d.string().email("Email inválido").optional().nullable().or(d.literal("")),
+	address: d.string().optional().nullable()
 });
-var supplierSchema = z.object({
-	name: z.string().min(1, "El nombre del proveedor es obligatorio."),
-	ruc: z.string().optional().nullable(),
-	phone: z.string().optional().nullable(),
-	email: z.string().email("Email inválido").optional().nullable().or(z.literal("")),
-	address: z.string().optional().nullable()
+d.object({
+	name: d.string().min(1, "El nombre del proveedor es obligatorio.").optional(),
+	ruc: d.string().optional().nullable(),
+	phone: d.string().optional().nullable(),
+	email: d.string().email("Email inválido").optional().nullable().or(d.literal("")),
+	address: d.string().optional().nullable()
 });
-z.object({
-	name: z.string().min(1, "El nombre del proveedor es obligatorio.").optional(),
-	ruc: z.string().optional().nullable(),
-	phone: z.string().optional().nullable(),
-	email: z.string().email("Email inválido").optional().nullable().or(z.literal("")),
-	address: z.string().optional().nullable()
-});
-var purchaseItemSchema = z.object({
-	product_id: z.coerce.number().int().positive("El ID del producto es obligatorio."),
-	quantity: z.coerce.number().int().positive("La cantidad debe ser mayor a 0."),
-	unit_cost: z.coerce.number().min(0, "El costo unitario no puede ser negativo.")
-});
-var purchaseSchema = z.object({
-	supplier_id: z.coerce.number().int().positive("El ID del proveedor es obligatorio."),
-	items: z.array(purchaseItemSchema).min(1, "La orden debe tener al menos un producto."),
-	payment_status: z.enum([
-		"PENDING",
+var ke = d.object({
+	product_id: d.coerce.number().int().positive("El ID del producto es obligatorio."),
+	quantity: d.coerce.number().int().positive("La cantidad debe ser mayor a 0."),
+	unit_cost: d.coerce.number().min(0, "El costo unitario no puede ser negativo.")
+}), Ae = d.object({
+	supplier_id: d.coerce.number().int().positive("El ID del proveedor es obligatorio."),
+	items: d.array(ke).min(1, "La orden debe tener al menos un producto."),
+	payment_status: d.enum([
+		"UNPAID",
 		"PAID",
 		"CANCELED"
-	]).optional().default("PENDING")
+	]).optional().default("UNPAID")
+}), je = d.object({
+	username: d.string().min(1, "El nombre de usuario es obligatorio.").max(50),
+	password: d.string().min(8, "La contraseña debe tener al menos 8 caracteres, una mayúscula, un número y un carácter especial").regex(/[A-Z]/, "Debe contener al menos una mayúscula").regex(/[a-z]/, "Debe contener al menos una minúscula").regex(/[0-9]/, "Debe contener al menos un número").regex(/[!@#$%^&*()_\-+=<>?/{}~|]/, "Debe contener al menos un carácter especial"),
+	role: d.enum(["ADMIN", "VENDEDOR"], { errorMap: () => ({ message: "El rol debe ser ADMIN o VENDEDOR." }) }),
+	question: d.string().optional(),
+	answer: d.string().optional()
 });
-var userCreateSchema = z.object({
-	username: z.string().min(1, "El nombre de usuario es obligatorio.").max(50),
-	password: z.string().min(8, "La contraseña debe tener al menos 8 caracteres, una mayúscula, un número y un carácter especial").regex(/[A-Z]/, "Debe contener al menos una mayúscula").regex(/[a-z]/, "Debe contener al menos una minúscula").regex(/[0-9]/, "Debe contener al menos un número").regex(/[!@#$%^&*()_\-+=<>?/{}~|]/, "Debe contener al menos un carácter especial"),
-	role: z.enum(["ADMIN", "VENDEDOR"], { errorMap: () => ({ message: "El rol debe ser ADMIN o VENDEDOR." }) }),
-	question: z.string().optional(),
-	answer: z.string().optional()
+d.object({
+	username: d.string().min(1, "El nombre de usuario es obligatorio.").max(50).optional(),
+	role: d.enum(["ADMIN", "VENDEDOR"]).optional()
 });
-z.object({
-	username: z.string().min(1, "El nombre de usuario es obligatorio.").max(50).optional(),
-	role: z.enum(["ADMIN", "VENDEDOR"]).optional()
-});
-var discountSchema = z.object({
-	name: z.string().min(1, "El nombre del descuento es obligatorio."),
-	type: z.enum(["PERCENTAGE", "FIXED_AMOUNT"], { errorMap: () => ({ message: "El tipo debe ser PERCENTAGE o FIXED_AMOUNT." }) }),
-	value: z.coerce.number().min(0, "El valor no puede ser negativo."),
-	is_active: z.boolean().optional(),
-	applicable_to: z.enum([
+var Me = d.object({
+	name: d.string().min(1, "El nombre del descuento es obligatorio."),
+	type: d.enum(["PERCENTAGE", "FIXED_AMOUNT"], { errorMap: () => ({ message: "El tipo debe ser PERCENTAGE o FIXED_AMOUNT." }) }),
+	value: d.coerce.number().min(0, "El valor no puede ser negativo."),
+	is_active: d.boolean().optional(),
+	applicable_to: d.enum([
 		"ALL",
 		"CATEGORY",
 		"SPECIFIC"
 	]).optional(),
-	category_id: z.coerce.number().int().positive().optional().nullable(),
-	product_ids: z.array(z.coerce.number().int().positive()).optional(),
-	min_purchase_amount: z.coerce.number().min(0).optional().nullable(),
-	expires_at: z.coerce.date().optional().nullable()
-});
-var settingsSchema = z.record(z.enum([
+	category_id: d.coerce.number().int().positive().optional().nullable(),
+	product_ids: d.array(d.coerce.number().int().positive()).optional(),
+	min_purchase_amount: d.coerce.number().min(0).optional().nullable(),
+	expires_at: d.coerce.date().optional().nullable()
+}), Ne = d.record(d.enum([
 	"business_name",
 	"business_phone",
 	"business_address",
@@ -1043,835 +1062,756 @@ var settingsSchema = z.record(z.enum([
 	"tax_rate",
 	"tax_type",
 	"tax_included"
-]), z.string()).refine((val) => Object.keys(val).length > 0, { message: "Debe enviar al menos una configuración." });
-//#endregion
-//#region src/infrastructure/persistence/PrismaSettingsRepository.ts
-var PrismaSettingsRepository = class {
+]), d.string().catch("")).refine((e) => Object.keys(e).length > 0, { message: "Debe enviar al menos una configuración." }), Pe = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
 	async getAll() {
-		return (await this.prisma.setting.findMany()).reduce((acc, curr) => {
-			acc[curr.key] = curr.value;
-			return acc;
-		}, {});
+		return (await this.prisma.setting.findMany()).reduce((e, t) => (e[t.key] = t.value, e), {});
 	}
-	async get(key, defaultValue = "") {
-		const setting = await this.prisma.setting.findUnique({ where: { key } });
-		return setting ? setting.value : defaultValue;
+	async get(e, t = "") {
+		let n = await this.prisma.setting.findUnique({ where: { key: e } });
+		return n ? n.value : t;
 	}
-	async upsert(key, value) {
+	async upsert(e, t) {
 		await this.prisma.setting.upsert({
-			where: { key },
-			update: { value },
+			where: { key: e },
+			update: { value: t },
 			create: {
-				key,
-				value
+				key: e,
+				value: t
 			}
 		});
 	}
-	async upsertMany(settings) {
-		const promises = Object.entries(settings).map(([key, value]) => this.prisma.setting.upsert({
-			where: { key },
-			update: { value },
+	async upsertMany(e) {
+		let t = Object.entries(e).map(([e, t]) => this.prisma.setting.upsert({
+			where: { key: e },
+			update: { value: t },
 			create: {
-				key,
-				value
+				key: e,
+				value: t
 			}
 		}));
-		await Promise.all(promises);
+		await Promise.all(t);
 	}
 	async getTaxSettings() {
-		const taxRate = await this.get("tax_rate", "0");
-		const taxType = await this.get("tax_type", "none");
-		const taxIncluded = await this.get("tax_included", "false");
-		return taxSettingsSchema.parse({
-			taxRate: taxRate.trim() ? Number(taxRate) : NaN,
-			taxType,
-			taxIncluded: taxIncluded === "true" ? true : taxIncluded === "false" ? false : void 0
+		let e = await this.get("tax_rate", "0"), t = await this.get("tax_type", "none"), n = await this.get("tax_included", "false");
+		return Te.parse({
+			taxRate: e.trim() ? Number(e) : NaN,
+			taxType: t,
+			taxIncluded: n === "true" ? !0 : n === "false" ? !1 : void 0
 		});
 	}
-	async updateTaxSettings(taxRate, taxType, taxIncluded) {
+	async updateTaxSettings(e, t, n) {
 		await this.upsertMany({
-			tax_rate: taxRate.toString(),
-			tax_type: taxType,
-			tax_included: taxIncluded.toString()
+			tax_rate: e.toString(),
+			tax_type: t,
+			tax_included: n.toString()
 		});
 	}
-};
-//#endregion
-//#region src/infrastructure/persistence/PrismaUserRepository.ts
-var PrismaUserRepository = class {
+}, Fe = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
 	async findAll() {
 		return this.prisma.user.findMany({
 			select: {
-				id: true,
-				username: true,
-				role: true,
-				created_at: true,
-				updated_at: true
+				id: !0,
+				username: !0,
+				role: !0,
+				created_at: !0,
+				updated_at: !0
 			},
 			orderBy: { created_at: "desc" }
 		});
 	}
-	async findById(id) {
+	async findById(e) {
 		return this.prisma.user.findUnique({
-			where: { id },
+			where: { id: e },
 			select: {
-				id: true,
-				username: true,
-				role: true,
-				created_at: true,
-				updated_at: true
+				id: !0,
+				username: !0,
+				role: !0,
+				created_at: !0,
+				updated_at: !0
 			}
 		});
 	}
-	async findByIdWithPassword(id) {
-		return this.prisma.user.findUnique({ where: { id } });
+	async findByIdWithPassword(e) {
+		return this.prisma.user.findUnique({ where: { id: e } });
 	}
-	async findByUsername(username) {
-		return this.prisma.user.findUnique({ where: { username } });
+	async findByUsername(e) {
+		return this.prisma.user.findUnique({ where: { username: e } });
 	}
-	async create(data) {
+	async create(e) {
 		return this.prisma.user.create({
-			data,
+			data: e,
 			select: {
-				id: true,
-				username: true,
-				role: true,
-				created_at: true,
-				updated_at: true
+				id: !0,
+				username: !0,
+				role: !0,
+				created_at: !0,
+				updated_at: !0
 			}
 		});
 	}
-	async createInitial(data) {
-		if (await this.prisma.$executeRaw`
+	async createInitial(e) {
+		return await this.prisma.$executeRaw`
       INSERT INTO "users" (
         "username", "password_hash", "role", "security_question", "security_answer_hash", "created_at", "updated_at"
       )
       SELECT
-        ${data.username}, ${data.password_hash}, ${data.role}, ${data.security_question ?? null}, ${data.security_answer_hash ?? null},
+        ${e.username}, ${e.password_hash}, ${e.role}, ${e.security_question ?? null}, ${e.security_answer_hash ?? null},
         CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
       WHERE NOT EXISTS (SELECT 1 FROM "users")
-    ` === 0) return null;
-		return this.prisma.user.findUnique({
-			where: { username: data.username },
+    ` === 0 ? null : this.prisma.user.findUnique({
+			where: { username: e.username },
 			select: {
-				id: true,
-				username: true,
-				role: true,
-				created_at: true,
-				updated_at: true
+				id: !0,
+				username: !0,
+				role: !0,
+				created_at: !0,
+				updated_at: !0
 			}
 		});
 	}
-	async update(id, data) {
+	async update(e, t) {
 		return this.prisma.user.update({
-			where: { id },
-			data,
+			where: { id: e },
+			data: t,
 			select: {
-				id: true,
-				username: true,
-				role: true,
-				created_at: true,
-				updated_at: true
+				id: !0,
+				username: !0,
+				role: !0,
+				created_at: !0,
+				updated_at: !0
 			}
 		});
 	}
-	async delete(id) {
-		await this.prisma.user.delete({ where: { id } });
+	async delete(e) {
+		await this.prisma.user.delete({ where: { id: e } });
 	}
-	async exists(username, excludeId) {
-		const where = { username };
-		if (excludeId) where.id = { not: excludeId };
-		return !!await this.prisma.user.findFirst({
-			where,
-			select: { id: true }
+	async exists(e, t) {
+		let n = { username: e };
+		return t && (n.id = { not: t }), !!await this.prisma.user.findFirst({
+			where: n,
+			select: { id: !0 }
 		});
 	}
-	async updateByUsername(username, data) {
+	async updateByUsername(e, t) {
 		return this.prisma.user.update({
-			where: { username },
-			data,
+			where: { username: e },
+			data: t,
 			select: {
-				id: true,
-				username: true,
-				role: true,
-				security_question: true,
-				created_at: true,
-				updated_at: true
+				id: !0,
+				username: !0,
+				role: !0,
+				security_question: !0,
+				created_at: !0,
+				updated_at: !0
 			}
 		});
 	}
 	async count() {
 		return this.prisma.user.count();
 	}
-};
-//#endregion
-//#region src/infrastructure/persistence/PrismaCategoryRepository.ts
-var PrismaCategoryRepository = class {
+}, Ie = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
-	async findAll(search) {
-		const where = search ? { name: {
-			contains: search,
-			mode: "insensitive"
-		} } : {};
+	async findAll(e) {
+		let t = e ? { name: { contains: e } } : {};
 		return this.prisma.category.findMany({
-			where,
+			where: t,
 			select: {
-				id: true,
-				name: true,
-				created_at: true,
-				updated_at: true
+				id: !0,
+				name: !0,
+				created_at: !0,
+				updated_at: !0
 			},
 			orderBy: { name: "asc" }
 		});
 	}
-	async findById(id) {
+	async findById(e) {
 		return await this.prisma.category.findUnique({
-			where: { id },
+			where: { id: e },
 			include: { products: { select: {
-				id: true,
-				name: true,
-				sku: true,
-				stock: true
+				id: !0,
+				name: !0,
+				sku: !0,
+				stock: !0
 			} } }
 		});
 	}
-	async findByName(name) {
-		return this.prisma.category.findFirst({ where: { name } });
+	async findByName(e) {
+		return this.prisma.category.findFirst({ where: { name: e } });
 	}
-	async create(data) {
-		return this.prisma.category.create({ data });
+	async create(e) {
+		return this.prisma.category.create({ data: e });
 	}
-	async update(id, data) {
+	async update(e, t) {
 		return this.prisma.category.update({
-			where: { id },
-			data
+			where: { id: e },
+			data: t
 		});
 	}
-	async delete(id) {
-		await this.prisma.category.delete({ where: { id } });
+	async delete(e) {
+		await this.prisma.category.delete({ where: { id: e } });
 	}
-	async getProductCount(id) {
-		return this.prisma.product.count({ where: { category_id: id } });
+	async getProductCount(e) {
+		return this.prisma.product.count({ where: { category_id: e } });
 	}
-};
-//#endregion
-//#region src/infrastructure/persistence/PrismaAuditLogRepository.ts
-var PrismaAuditLogRepository = class {
+}, Le = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
-	async create(entry) {
+	async create(e) {
 		try {
-			let finalUserId = entry.userId;
-			if (finalUserId) {
+			let t = e.userId;
+			if (t) {
 				if (!await this.prisma.user.findUnique({
-					where: { id: finalUserId },
-					select: { id: true }
+					where: { id: t },
+					select: { id: !0 }
 				})) {
-					const adminId = await this.getDefaultAdminUserId();
-					if (!adminId) {
-						console.warn(`User ${entry.userId} not found and no admin available, skipping audit log`);
+					let n = await this.getDefaultAdminUserId();
+					if (!n) {
+						console.warn(`User ${e.userId} not found and no admin available, skipping audit log`);
 						return;
 					}
-					finalUserId = adminId;
+					t = n;
 				}
 			} else {
-				const adminId = await this.getDefaultAdminUserId();
-				if (!adminId) {
+				let e = await this.getDefaultAdminUserId();
+				if (!e) {
 					console.warn("No userId provided and no admin user found, skipping audit log");
 					return;
 				}
-				finalUserId = adminId;
+				t = e;
 			}
 			await this.prisma.auditLog.create({ data: {
-				user_id: finalUserId,
-				action: entry.action,
-				entity: entry.entity,
-				entity_id: entry.entity_id
+				user_id: t,
+				action: e.action,
+				entity: e.entity,
+				entity_id: e.entity_id
 			} });
-		} catch (error) {
-			console.warn("Failed to create audit log:", error);
+		} catch (e) {
+			console.warn("Failed to create audit log:", e);
 		}
 	}
 	async getDefaultAdminUserId() {
 		try {
 			return (await this.prisma.user.findFirst({
 				where: { role: "ADMIN" },
-				select: { id: true },
+				select: { id: !0 },
 				orderBy: { id: "asc" }
 			}))?.id ?? null;
 		} catch {
 			return null;
 		}
 	}
-};
-//#endregion
-//#region src/infrastructure/persistence/PrismaDashboardRepository.ts
-var PrismaDashboardRepository = class {
+}, Re = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
-	async getStats(startDate, endDate) {
-		const where = {};
-		Object.assign(where, buildDateFilter("created_at", startDate, endDate));
-		const filterWhere = Object.keys(where).length === 0 ? { created_at: { gte: new Date((/* @__PURE__ */ new Date()).setHours(0, 0, 0, 0)) } } : where;
-		const revenueResult = await this.prisma.sale.aggregate({
-			where: filterWhere,
-			_sum: { total: true }
-		});
-		const salesCount = await this.prisma.sale.count({ where: filterWhere });
-		const totalProfit = fromMinorUnits((await this.prisma.sale.findMany({
-			where: filterWhere,
+	async getStats(e, t) {
+		let n = {};
+		Object.assign(n, L("created_at", e, t));
+		let r = Object.keys(n).length === 0 ? { created_at: { gte: new Date((/* @__PURE__ */ new Date()).setHours(0, 0, 0, 0)) } } : n, i = await this.prisma.sale.aggregate({
+			where: r,
+			_sum: { total: !0 }
+		}), a = await this.prisma.sale.count({ where: r }), o = F((await this.prisma.sale.findMany({
+			where: r,
 			select: {
-				id: true,
-				total: true,
+				id: !0,
+				total: !0,
 				items: { select: {
-					quantity: true,
-					unit_price: true,
-					purchase_price: true
+					quantity: !0,
+					unit_price: !0,
+					purchase_price: !0
 				} }
 			}
-		})).reduce((acc, sale) => {
-			return acc + sale.items.reduce((itemAcc, item) => {
-				return itemAcc + BigInt(item.quantity) * (item.unit_price - item.purchase_price);
-			}, 0n);
-		}, 0n));
-		const totalRevenue = fromMinorUnits(revenueResult._sum.total ?? 0n);
+		})).reduce((e, t) => e + t.items.reduce((e, t) => e + BigInt(t.quantity) * (t.unit_price - t.purchase_price), 0n), 0n)), s = F(i._sum.total ?? 0n);
 		return {
-			todayRevenue: totalRevenue,
-			todayProfit: totalProfit,
-			todaySalesCount: salesCount,
-			totalRevenue,
-			totalProfit,
-			totalSales: salesCount,
+			todayRevenue: s,
+			todayProfit: o,
+			todaySalesCount: a,
+			totalRevenue: s,
+			totalProfit: o,
+			totalSales: a,
 			activeProducts: await this.prisma.product.count({ where: { stock: { gt: 0 } } }),
 			totalClients: await this.prisma.client.count(),
 			lowStockProducts: await this.prisma.product.count({ where: { stock: { lt: this.prisma.product.fields.min_stock } } }),
-			averageSale: salesCount > 0 ? Money.fromSignedCents(revenueResult._sum.total ?? 0n).multiply(1 / salesCount).toNumber() : 0
+			averageSale: a > 0 ? N.fromSignedCents(i._sum.total ?? 0n).multiply(1 / a).toNumber() : 0
 		};
 	}
-	async getWeeklySales(days = 7) {
-		const startDate = /* @__PURE__ */ new Date();
-		startDate.setDate(startDate.getDate() - days);
-		const groupedByDate = (await this.prisma.sale.findMany({
-			where: { created_at: { gte: startDate } },
+	async getWeeklySales(e = 7) {
+		let t = /* @__PURE__ */ new Date();
+		t.setDate(t.getDate() - e);
+		let n = (await this.prisma.sale.findMany({
+			where: { created_at: { gte: t } },
 			select: {
-				total: true,
-				created_at: true
+				total: !0,
+				created_at: !0
 			},
 			orderBy: { created_at: "asc" }
-		})).reduce((acc, sale) => {
-			const date = sale.created_at.toISOString().split("T")[0];
-			if (!acc[date]) acc[date] = {
-				date,
+		})).reduce((e, t) => {
+			let n = t.created_at.toISOString().split("T")[0];
+			return e[n] || (e[n] = {
+				date: n,
 				totalCents: 0n,
 				count: 0
-			};
-			acc[date].totalCents += sale.total;
-			acc[date].count += 1;
-			return acc;
+			}), e[n].totalCents += t.total, e[n].count += 1, e;
 		}, {});
-		return Object.values(groupedByDate).map(({ date, totalCents, count }) => ({
-			date,
-			total: fromMinorUnits(totalCents),
-			count
+		return Object.values(n).map(({ date: e, totalCents: t, count: n }) => ({
+			date: e,
+			total: F(t),
+			count: n
 		}));
 	}
-	async getLowStockProducts(limit = 10) {
+	async getLowStockProducts(e = 10) {
 		return (await this.prisma.$queryRaw`
       SELECT p.id, p.sku, p.name, p.stock, p.min_stock, c.name as category_name
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
       WHERE p.stock <= COALESCE(p.min_stock, 5) OR p.stock = 0
       ORDER BY p.stock ASC
-      LIMIT ${limit}
-    ` || []).map((r) => ({
-			id: r.id,
-			sku: r.sku,
-			name: r.name,
-			stock: r.stock,
-			min_stock: r.min_stock,
-			category: r.category_name ? { name: r.category_name } : null
+      LIMIT ${e}
+    ` || []).map((e) => ({
+			id: e.id,
+			sku: e.sku,
+			name: e.name,
+			stock: e.stock,
+			min_stock: e.min_stock,
+			category: e.category_name ? { name: e.category_name } : null
 		}));
 	}
-	async getSalesByPaymentMethod(startDate, endDate) {
-		const where = {};
-		Object.assign(where, buildDateFilter("created_at", startDate, endDate));
-		return (await this.prisma.sale.groupBy({
+	async getSalesByPaymentMethod(e, t) {
+		let n = {};
+		return Object.assign(n, L("created_at", e, t)), (await this.prisma.sale.groupBy({
 			by: ["payment_method"],
-			where,
-			_count: { id: true },
-			_sum: { total: true },
-			_avg: { total: true }
-		})).map((sale) => ({
-			...sale,
-			payment_method: sale.payment_method ?? "UNKNOWN",
-			_sum: { total: sale._sum.total === null ? null : fromMinorUnits(sale._sum.total) },
-			_avg: { total: sale._avg.total === null ? null : Number(sale._avg.total) / 100 }
+			where: n,
+			_count: { id: !0 },
+			_sum: { total: !0 },
+			_avg: { total: !0 }
+		})).map((e) => ({
+			...e,
+			payment_method: e.payment_method ?? "UNKNOWN",
+			_sum: { total: e._sum.total === null ? null : F(e._sum.total) },
+			_avg: { total: e._avg.total === null ? null : Number(e._avg.total) / 100 }
 		}));
 	}
-	async getTopProducts(limit = 10, startDate, endDate) {
-		const where = {};
-		Object.assign(where, buildDateFilter("created_at", startDate, endDate));
-		const topProducts = await this.prisma.saleItem.groupBy({
+	async getTopProducts(e = 10, t, n) {
+		let r = {};
+		Object.assign(r, L("created_at", t, n));
+		let i = await this.prisma.saleItem.groupBy({
 			by: ["product_id"],
-			where,
-			_sum: { quantity: true },
-			_avg: { unit_price: true },
-			_count: { id: true },
+			where: r,
+			_sum: { quantity: !0 },
+			_avg: { unit_price: !0 },
+			_count: { id: !0 },
 			orderBy: { _sum: { quantity: "desc" } },
-			take: limit
+			take: e
+		}), a = i.map((e) => e.product_id), o = await this.prisma.product.findMany({
+			where: { id: { in: a } },
+			include: { category: !0 }
 		});
-		const productIds = topProducts.map((item) => item.product_id);
-		const products = await this.prisma.product.findMany({
-			where: { id: { in: productIds } },
-			include: { category: true }
-		});
-		return topProducts.map((item) => {
-			const product = products.find((p) => p.id === item.product_id);
+		return i.map((e) => {
+			let t = o.find((t) => t.id === e.product_id);
 			return {
-				product_id: item.product_id,
-				product_name: product?.name || "Unknown",
-				product_sku: product?.sku || "Unknown",
-				category: product?.category?.name || "Sin categoría",
-				total_quantity: item._sum.quantity || 0,
-				avg_price: item._avg.unit_price === null ? 0 : Number(item._avg.unit_price) / 100,
-				times_sold: item._count.id
+				product_id: e.product_id,
+				product_name: t?.name || "Unknown",
+				product_sku: t?.sku || "Unknown",
+				category: t?.category?.name || "Sin categoría",
+				total_quantity: e._sum.quantity || 0,
+				avg_price: e._avg.unit_price === null ? 0 : Number(e._avg.unit_price) / 100,
+				times_sold: e._count.id
 			};
 		});
 	}
-	async getTopClients(limit = 10, startDate, endDate) {
-		const where = {};
-		Object.assign(where, buildDateFilter("created_at", startDate, endDate));
-		const topClients = await this.prisma.sale.groupBy({
+	async getTopClients(e = 10, t, n) {
+		let r = {};
+		Object.assign(r, L("created_at", t, n));
+		let i = await this.prisma.sale.groupBy({
 			by: ["client_id"],
-			where,
-			_count: { id: true },
-			_sum: { total: true },
-			_avg: { total: true },
+			where: r,
+			_count: { id: !0 },
+			_sum: { total: !0 },
+			_avg: { total: !0 },
 			orderBy: { _sum: { total: "desc" } },
-			take: limit
-		});
-		const clientIds = topClients.map((item) => item.client_id).filter((id) => id !== null);
-		const clients = await this.prisma.client.findMany({ where: { id: { in: clientIds } } });
-		return topClients.map((item) => {
-			const client = clients.find((c) => c.id === item.client_id);
+			take: e
+		}), a = i.map((e) => e.client_id).filter((e) => e !== null), o = await this.prisma.client.findMany({ where: { id: { in: a } } });
+		return i.map((e) => {
+			let t = o.find((t) => t.id === e.client_id);
 			return {
-				client_id: item.client_id,
-				client_name: client?.name || "Cliente Desconocido",
-				client_dni: client?.dni || "N/A",
-				total_purchases: item._count.id,
-				total_spent: item._sum.total === null ? 0 : fromMinorUnits(item._sum.total),
-				avg_purchase: item._avg.total === null ? 0 : Number(item._avg.total) / 100
+				client_id: e.client_id,
+				client_name: t?.name || "Cliente Desconocido",
+				client_dni: t?.dni || "N/A",
+				total_purchases: e._count.id,
+				total_spent: e._sum.total === null ? 0 : F(e._sum.total),
+				avg_purchase: e._avg.total === null ? 0 : Number(e._avg.total) / 100
 			};
 		});
 	}
-	async getSalesByHour(startDate, endDate) {
-		const where = {};
-		Object.assign(where, buildDateFilter("created_at", startDate, endDate));
-		const sales = await this.prisma.sale.findMany({
-			where,
+	async getSalesByHour(e, t) {
+		let n = {};
+		Object.assign(n, L("created_at", e, t));
+		let r = await this.prisma.sale.findMany({
+			where: n,
 			select: {
-				total: true,
-				created_at: true
+				total: !0,
+				created_at: !0
 			}
-		});
-		const hours = Array.from({ length: 24 }, (_, i) => ({
-			hour: i,
+		}), i = Array.from({ length: 24 }, (e, t) => ({
+			hour: t,
 			totalCents: 0n,
 			count: 0
 		}));
-		sales.forEach((sale) => {
-			const hour = sale.created_at.getHours();
-			hours[hour].totalCents += sale.total;
-			hours[hour].count += 1;
-		});
-		return hours.map(({ hour, totalCents, count }) => ({
-			hour,
-			total: fromMinorUnits(totalCents),
-			count
+		return r.forEach((e) => {
+			let t = e.created_at.getHours();
+			i[t].totalCents += e.total, i[t].count += 1;
+		}), i.map(({ hour: e, totalCents: t, count: n }) => ({
+			hour: e,
+			total: F(t),
+			count: n
 		}));
 	}
-	async getCashRegisterSummary(startDate, endDate) {
-		const where = {};
-		Object.assign(where, buildDateFilter("opened_at", startDate, endDate));
-		const registerRecords = await this.prisma.cashRegister.findMany({
-			where,
+	async getCashRegisterSummary(e, t) {
+		let n = {};
+		Object.assign(n, L("opened_at", e, t));
+		let r = await this.prisma.cashRegister.findMany({
+			where: n,
 			select: {
-				id: true,
-				opened_at: true,
-				opening_amount: true,
-				total_sales: true
+				id: !0,
+				opened_at: !0,
+				opening_amount: !0,
+				total_sales: !0
 			},
 			orderBy: { opened_at: "desc" }
-		});
-		const summary = {
-			totalRegisters: registerRecords.length,
-			totalOpening: fromMinorUnits(registerRecords.reduce((sum, register) => sum + register.opening_amount, 0n)),
-			totalSales: fromMinorUnits(registerRecords.reduce((sum, register) => sum + register.total_sales, 0n))
+		}), i = {
+			totalRegisters: r.length,
+			totalOpening: F(r.reduce((e, t) => e + t.opening_amount, 0n)),
+			totalSales: F(r.reduce((e, t) => e + t.total_sales, 0n))
 		};
 		return {
-			registers: fromPrismaMoney(registerRecords),
-			summary
+			registers: I(r),
+			summary: i
 		};
 	}
 	async getInventoryMetrics() {
-		const totalProducts = await this.prisma.product.count();
-		const productsWithStock = await this.prisma.product.count({ where: { stock: { gt: 0 } } });
-		const productsWithoutStock = await this.prisma.product.count({ where: { stock: { equals: 0 } } });
-		const lowStockProducts = await this.prisma.product.count({ where: { stock: { lt: this.prisma.product.fields.min_stock } } });
-		const inventoryValue = await this.prisma.product.aggregate({
-			_sum: { price_purchase: true },
+		let e = await this.prisma.product.count(), t = await this.prisma.product.count({ where: { stock: { gt: 0 } } }), n = await this.prisma.product.count({ where: { stock: { equals: 0 } } }), r = await this.prisma.product.count({ where: { stock: { lt: this.prisma.product.fields.min_stock } } }), i = await this.prisma.product.aggregate({
+			_sum: { price_purchase: !0 },
 			where: { stock: { gt: 0 } }
-		});
-		const inventorySaleValue = await this.prisma.product.aggregate({
-			_sum: { price_sale: true },
+		}), a = await this.prisma.product.aggregate({
+			_sum: { price_sale: !0 },
 			where: { stock: { gt: 0 } }
-		});
-		const recentMovements = await this.prisma.inventoryMovement.findMany({
+		}), o = await this.prisma.inventoryMovement.findMany({
 			take: 10,
 			orderBy: { created_at: "desc" },
 			include: { product: { select: {
-				name: true,
-				sku: true
+				name: !0,
+				sku: !0
 			} } }
 		});
 		return {
-			totalProducts,
-			productsWithStock,
-			productsWithoutStock,
-			lowStockProducts,
-			totalPurchaseValue: fromMinorUnits(inventoryValue._sum.price_purchase ?? 0n),
-			totalSaleValue: fromMinorUnits(inventorySaleValue._sum.price_sale ?? 0n),
-			potentialProfit: fromMinorUnits((inventorySaleValue._sum.price_sale ?? 0n) - (inventoryValue._sum.price_purchase ?? 0n)),
-			recentMovements
+			totalProducts: e,
+			productsWithStock: t,
+			productsWithoutStock: n,
+			lowStockProducts: r,
+			totalPurchaseValue: F(i._sum.price_purchase ?? 0n),
+			totalSaleValue: F(a._sum.price_sale ?? 0n),
+			potentialProfit: F((a._sum.price_sale ?? 0n) - (i._sum.price_purchase ?? 0n)),
+			recentMovements: o
 		};
 	}
-};
-//#endregion
-//#region src/infrastructure/persistence/PrismaDiscountRepository.ts
-var PrismaDiscountRepository = class {
+}, ze = class {
 	prisma;
-	constructor(prisma) {
-		this.prisma = prisma;
+	constructor(e) {
+		this.prisma = e;
 	}
-	async findAll(activeOnly) {
-		const where = {};
-		if (activeOnly) where.is_active = true;
-		return fromPrismaMoney(await this.prisma.discount.findMany({
-			where,
+	async findAll(e) {
+		let t = {};
+		return e && (t.is_active = !0), I(await this.prisma.discount.findMany({
+			where: t,
 			include: { category: { select: {
-				id: true,
-				name: true
+				id: !0,
+				name: !0
 			} } },
 			orderBy: { created_at: "desc" }
 		}));
 	}
-	async findById(id) {
-		return fromPrismaMoney(await this.prisma.discount.findUnique({
-			where: { id },
+	async findById(e) {
+		return I(await this.prisma.discount.findUnique({
+			where: { id: e },
 			include: {
 				category: { select: {
-					id: true,
-					name: true
+					id: !0,
+					name: !0
 				} },
 				products: { include: { product: { select: {
-					id: true,
-					name: true,
-					sku: true
+					id: !0,
+					name: !0,
+					sku: !0
 				} } } }
 			}
 		}));
 	}
-	async findApplicableToProduct(productId, totalAmount) {
-		const product = await this.prisma.product.findUnique({
-			where: { id: productId },
-			select: { category_id: true }
+	async findApplicableToProduct(e, t) {
+		let n = await this.prisma.product.findUnique({
+			where: { id: e },
+			select: { category_id: !0 }
 		});
-		if (!product) return [];
-		const discounts = await this.prisma.discount.findMany({ where: {
-			is_active: true,
+		if (!n) return [];
+		let r = await this.prisma.discount.findMany({ where: {
+			is_active: !0,
 			OR: [
 				{ applicable_to: "ALL" },
 				{
 					applicable_to: "CATEGORY",
-					category_id: product.category_id
+					category_id: n.category_id
 				},
 				{
 					applicable_to: "SPECIFIC",
-					products: { some: { product_id: productId } }
+					products: { some: { product_id: e } }
 				}
 			],
 			AND: [{ OR: [{ expires_at: null }, { expires_at: { gt: /* @__PURE__ */ new Date() } }] }]
 		} });
-		if (totalAmount !== void 0) {
-			const minimumInMinorUnits = toMinorUnits(totalAmount);
-			return discounts.filter((d) => d.min_purchase_amount === null || (typeof d.min_purchase_amount === "bigint" ? d.min_purchase_amount : toMinorUnits(d.min_purchase_amount)) <= minimumInMinorUnits).map((discount) => fromPrismaMoney(discount));
+		if (t !== void 0) {
+			let e = P(t);
+			return r.filter((t) => t.min_purchase_amount === null || (typeof t.min_purchase_amount == "bigint" ? t.min_purchase_amount : P(t.min_purchase_amount)) <= e).map((e) => I(e));
 		}
-		return fromPrismaMoney(discounts);
+		return I(r);
 	}
-	async create(data) {
-		const { product_ids, ...discountData } = data;
-		return this.prisma.$transaction(async (tx) => {
-			const discount = await tx.discount.create({ data: {
-				name: discountData.name,
-				type: discountData.type,
-				value: discountData.type === "PERCENTAGE" ? toScaledPercent(discountData.value) : toMinorUnits(discountData.value),
-				is_active: discountData.is_active ?? true,
-				applicable_to: discountData.applicable_to ?? "ALL",
-				category_id: discountData.category_id ?? null,
-				min_purchase_amount: discountData.min_purchase_amount == null ? null : toMinorUnits(discountData.min_purchase_amount),
-				expires_at: discountData.expires_at ?? null
+	async create(e) {
+		let { product_ids: t, ...n } = e;
+		return this.prisma.$transaction(async (e) => {
+			let r = await e.discount.create({ data: {
+				name: n.name,
+				type: n.type,
+				value: n.type === "PERCENTAGE" ? de(n.value) : P(n.value),
+				is_active: n.is_active ?? !0,
+				applicable_to: n.applicable_to ?? "ALL",
+				category_id: n.category_id ?? null,
+				min_purchase_amount: n.min_purchase_amount == null ? null : P(n.min_purchase_amount),
+				expires_at: n.expires_at ?? null
 			} });
-			if (product_ids && product_ids.length > 0) await tx.productDiscount.createMany({ data: product_ids.map((pid) => ({
-				product_id: pid,
-				discount_id: discount.id
-			})) });
-			return fromPrismaMoney(discount);
+			return t && t.length > 0 && await e.productDiscount.createMany({ data: t.map((e) => ({
+				product_id: e,
+				discount_id: r.id
+			})) }), I(r);
 		});
 	}
-	async update(id, data) {
-		const { product_ids, ...discountData } = data;
-		return this.prisma.$transaction(async (tx) => {
-			const currentDiscount = await tx.discount.findUnique({
-				where: { id },
-				select: { type: true }
+	async update(e, t) {
+		let { product_ids: n, ...r } = t;
+		return this.prisma.$transaction(async (t) => {
+			let i = await t.discount.findUnique({
+				where: { id: e },
+				select: { type: !0 }
 			});
-			if (!currentDiscount) throw new Error("Descuento no encontrado");
-			const effectiveType = discountData.type ?? currentDiscount.type;
-			const discount = await tx.discount.update({
-				where: { id },
+			if (!i) throw Error("Descuento no encontrado");
+			let a = r.type ?? i.type, o = await t.discount.update({
+				where: { id: e },
 				data: {
-					...discountData,
-					value: discountData.value === void 0 ? void 0 : effectiveType === "PERCENTAGE" ? toScaledPercent(discountData.value) : toMinorUnits(discountData.value),
-					category_id: discountData.category_id ?? null,
-					min_purchase_amount: discountData.min_purchase_amount == null ? null : toMinorUnits(discountData.min_purchase_amount)
+					...r,
+					value: r.value === void 0 ? void 0 : a === "PERCENTAGE" ? de(r.value) : P(r.value),
+					category_id: r.category_id ?? null,
+					min_purchase_amount: r.min_purchase_amount == null ? null : P(r.min_purchase_amount)
 				}
 			});
-			if (product_ids !== void 0) {
-				await tx.productDiscount.deleteMany({ where: { discount_id: id } });
-				if (product_ids.length > 0) await tx.productDiscount.createMany({ data: product_ids.map((pid) => ({
-					product_id: pid,
-					discount_id: id
-				})) });
-			}
-			return fromPrismaMoney(discount);
+			return n !== void 0 && (await t.productDiscount.deleteMany({ where: { discount_id: e } }), n.length > 0 && await t.productDiscount.createMany({ data: n.map((t) => ({
+				product_id: t,
+				discount_id: e
+			})) })), I(o);
 		});
 	}
-	async delete(id) {
-		await this.prisma.discount.delete({ where: { id } });
+	async delete(e) {
+		await this.prisma.discount.delete({ where: { id: e } });
 	}
-	async addProducts(discountId, productIds) {
-		await this.prisma.productDiscount.createMany({ data: productIds.map((pid) => ({
-			product_id: pid,
-			discount_id: discountId
+	async addProducts(e, t) {
+		await this.prisma.productDiscount.createMany({ data: t.map((t) => ({
+			product_id: t,
+			discount_id: e
 		})) });
 	}
-	async removeProducts(discountId, productIds) {
+	async removeProducts(e, t) {
 		await this.prisma.productDiscount.deleteMany({ where: {
-			discount_id: discountId,
-			product_id: { in: productIds }
+			discount_id: e,
+			product_id: { in: t }
 		} });
 	}
 };
 //#endregion
 //#region src/backend/utils/pathValidation.ts
-function isPathWithin(base, target) {
-	const resolvedBase = path.resolve(base);
-	const resolvedTarget = path.resolve(target);
-	return resolvedTarget === resolvedBase || resolvedTarget.startsWith(resolvedBase + path.sep);
+function Be(e, t) {
+	let n = a.resolve(e), r = a.resolve(t);
+	return r === n || r.startsWith(n + a.sep);
 }
-function assertPathWithin(base, target, label) {
-	if (!isPathWithin(base, target)) throw new Error(`${label || "Ruta"} no válida: debe estar dentro del directorio permitido`);
+function Ve(e, t, n) {
+	if (!Be(e, t)) throw Error(`${n || "Ruta"} no válida: debe estar dentro del directorio permitido`);
 }
 //#endregion
 //#region src/infrastructure/backup/ElectronBackupService.ts
-var pipelineAsync = promisify(pipeline);
-var ElectronBackupService = class {
+var He = p(f), Ue = class {
 	getDbPath() {
-		if (!app.isPackaged) return path.resolve(process.cwd(), "prisma", "dev.sqlite3");
-		const userDataPath = app.getPath("userData");
-		return path.join(userDataPath, "dev.sqlite3");
+		if (!t.isPackaged) return a.resolve(process.cwd(), "prisma", "dev.sqlite3");
+		let e = t.getPath("userData");
+		return a.join(e, "dev.sqlite3");
 	}
 	getBackupDir() {
-		const isDev = !app.isPackaged;
-		let basePath;
-		if (isDev) basePath = process.cwd();
-		else basePath = app.getPath("userData");
-		const backupDir = path.join(basePath, "backups");
-		if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
-		return backupDir;
+		let e = !t.isPackaged, n;
+		n = e ? process.cwd() : t.getPath("userData");
+		let r = a.join(n, "backups");
+		return o.existsSync(r) || o.mkdirSync(r, { recursive: !0 }), r;
 	}
-	async createBackup(label) {
+	async createBackup(e) {
 		try {
-			const dbPath = this.getDbPath();
-			if (!fs.existsSync(dbPath)) return {
-				success: false,
+			let t = this.getDbPath();
+			if (!o.existsSync(t)) return {
+				success: !1,
 				message: "Database file not found"
 			};
-			const backupDir = this.getBackupDir();
-			const backupFileName = `backup-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").split("T")[0]}${label ? `-${label}` : ""}.sqlite.gz`;
-			const backupPath = path.join(backupDir, backupFileName);
-			await pipelineAsync(fs.createReadStream(dbPath), createGzip(), fs.createWriteStream(backupPath));
-			return {
-				success: true,
-				path: backupFileName
+			let n = this.getBackupDir(), r = `backup-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").split("T")[0]}${e ? `-${e}` : ""}.sqlite.gz`, i = a.join(n, r);
+			return await He(o.createReadStream(t), h(), o.createWriteStream(i)), {
+				success: !0,
+				path: r
 			};
-		} catch (error) {
-			logger.error({ err: error }, "Error creating backup");
-			return {
-				success: false,
+		} catch (e) {
+			return D.error({ err: e }, "Error creating backup"), {
+				success: !1,
 				message: "Error al crear respaldo"
 			};
 		}
 	}
 	async listBackups() {
 		try {
-			const backupDir = this.getBackupDir();
-			if (!fs.existsSync(backupDir)) return [];
-			return fs.readdirSync(backupDir).filter((f) => f.endsWith(".sqlite.gz")).map((filename) => {
-				const filePath = path.join(backupDir, filename);
-				const stats = fs.statSync(filePath);
+			let e = this.getBackupDir();
+			return o.existsSync(e) ? o.readdirSync(e).filter((e) => e.endsWith(".sqlite.gz")).map((t) => {
+				let n = a.join(e, t), r = o.statSync(n);
 				return {
-					filename,
-					path: filename,
-					size: stats.size,
-					created: stats.mtime
+					filename: t,
+					path: t,
+					size: r.size,
+					created: r.mtime
 				};
-			}).sort((a, b) => b.created.getTime() - a.created.getTime());
-		} catch (error) {
-			logger.error({ err: error }, "Error listing backups");
-			return [];
+			}).sort((e, t) => t.created.getTime() - e.created.getTime()) : [];
+		} catch (e) {
+			return D.error({ err: e }, "Error listing backups"), [];
 		}
 	}
-	async restoreBackup(backupPath) {
+	async restoreBackup(e) {
 		try {
-			const backupDir = this.getBackupDir();
-			if (path.isAbsolute(backupPath)) return {
-				success: false,
+			let t = this.getBackupDir();
+			if (a.isAbsolute(e)) return {
+				success: !1,
 				message: "Ruta absoluta no permitida. Use solo el nombre del archivo."
 			};
-			const resolvedPath = path.join(backupDir, backupPath);
-			assertPathWithin(backupDir, resolvedPath, "Archivo de backup");
-			if (!fs.existsSync(resolvedPath)) return {
-				success: false,
+			let n = a.join(t, e);
+			if (Ve(t, n, "Archivo de backup"), !o.existsSync(n)) return {
+				success: !1,
 				message: "Archivo de backup no encontrado"
 			};
-			const dbPath = this.getDbPath();
-			await this.createBackup("before-restore");
-			await pipelineAsync(fs.createReadStream(resolvedPath), createGunzip(), fs.createWriteStream(dbPath));
-			return {
-				success: true,
+			let r = this.getDbPath();
+			return await this.createBackup("before-restore"), await He(o.createReadStream(n), m(), o.createWriteStream(r)), {
+				success: !0,
 				message: "Backup restaurado correctamente. Reinicia la aplicación."
 			};
-		} catch (error) {
-			logger.error({ err: error }, "Error restoring backup");
-			return {
-				success: false,
+		} catch (e) {
+			return D.error({ err: e }, "Error restoring backup"), {
+				success: !1,
 				message: "Error al restaurar respaldo"
 			};
 		}
 	}
-	async deleteBackup(backupPath) {
+	async deleteBackup(e) {
 		try {
-			const backupDir = this.getBackupDir();
-			if (path.isAbsolute(backupPath)) return {
-				success: false,
+			let t = this.getBackupDir();
+			if (a.isAbsolute(e)) return {
+				success: !1,
 				message: "Ruta absoluta no permitida. Use solo el nombre del archivo."
 			};
-			const resolvedPath = path.join(backupDir, backupPath);
-			assertPathWithin(backupDir, resolvedPath, "Archivo de backup");
-			if (!fs.existsSync(resolvedPath)) return {
-				success: false,
+			let n = a.join(t, e);
+			return Ve(t, n, "Archivo de backup"), o.existsSync(n) ? (o.unlinkSync(n), { success: !0 }) : {
+				success: !1,
 				message: "Archivo de backup no encontrado"
 			};
-			fs.unlinkSync(resolvedPath);
-			return { success: true };
-		} catch (error) {
-			logger.error({ err: error }, "Error deleting backup");
-			return {
-				success: false,
+		} catch (e) {
+			return D.error({ err: e }, "Error deleting backup"), {
+				success: !1,
 				message: "Error al eliminar respaldo"
 			};
 		}
 	}
 	async createScheduledBackup() {
-		const backups = await this.listBackups();
-		const now = /* @__PURE__ */ new Date();
-		const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-		if (!backups.find((b) => {
-			const backupDate = new Date(b.created);
-			return new Date(backupDate.getFullYear(), backupDate.getMonth(), backupDate.getDate()).getTime() === today.getTime();
-		})) {
-			await this.createBackup("auto");
-			logger.info("Automatic backup created");
-		}
+		let e = await this.listBackups(), t = /* @__PURE__ */ new Date(), n = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+		e.find((e) => {
+			let t = new Date(e.created);
+			return new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime() === n.getTime();
+		}) || (await this.createBackup("auto"), D.info("Automatic backup created"));
 	}
-	async cleanupOldBackups(keep = 10) {
+	async cleanupOldBackups(e = 10) {
 		try {
-			const backupDir = this.getBackupDir();
-			const backups = await this.listBackups();
-			if (backups.length > keep) {
-				const toDelete = backups.slice(keep);
-				for (const backup of toDelete) {
-					const fullPath = path.join(backupDir, backup.path);
-					fs.unlinkSync(fullPath);
+			let t = this.getBackupDir(), n = await this.listBackups();
+			if (n.length > e) {
+				let r = n.slice(e);
+				for (let e of r) {
+					let n = a.join(t, e.path);
+					o.unlinkSync(n);
 				}
-				logger.info(`Cleaned up ${toDelete.length} old backups`);
+				D.info(`Cleaned up ${r.length} old backups`);
 			}
-		} catch (error) {
-			logger.error({ err: error }, "Error cleaning up backups");
+		} catch (e) {
+			D.error({ err: e }, "Error cleaning up backups");
 		}
 	}
-};
-//#endregion
-//#region src/infrastructure/reports/PDFReportGenerator.ts
-var PDFReportGenerator = class {
-	async generateSalesReport(rows, totals, title = "Reporte de Ventas", showTable = true) {
-		const doc = new jsPDF({
+}, We = class {
+	async generateSalesReport(e, t, n = "Reporte de Ventas", r = !0) {
+		let i = new g({
 			unit: "mm",
 			format: "a4"
 		});
-		doc.setFontSize(16);
-		doc.text(title, 14, 20);
-		doc.setFontSize(10);
-		doc.text(`Generado: ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`, 14, 28);
-		let finalY = 34;
-		if (showTable && rows.length > 0) {
-			autoTable(doc, {
-				head: [[
-					"Fecha",
-					"# Factura",
-					"Cliente",
-					"Items",
-					"Subtotal",
-					"Impuesto",
-					"Total",
-					"Pago"
-				]],
-				body: rows.map((r) => [
-					r.date,
-					String(r.invoiceNumber),
-					r.client,
-					String(r.itemsCount),
-					`$ ${r.subtotal.toFixed(2)}`,
-					`$ ${r.tax.toFixed(2)}`,
-					`$ ${r.total.toFixed(2)}`,
-					r.paymentMethod
-				]),
+		i.setFontSize(16), i.text(n, 14, 20), i.setFontSize(10), i.text(`Generado: ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`, 14, 28);
+		let a = 34;
+		if (r && e.length > 0) {
+			let t = [[
+				"Fecha",
+				"# Factura",
+				"Cliente",
+				"Producto",
+				"Cant",
+				"P.Unit",
+				"Total",
+				"Pago"
+			]], n = [];
+			e.forEach((e) => {
+				e.items.length === 0 ? n.push([
+					e.date,
+					String(e.invoiceNumber),
+					e.client,
+					"-",
+					"0",
+					"$0.00",
+					`$${e.total.toFixed(2)}`,
+					e.paymentMethod
+				]) : e.items.forEach((t, r) => {
+					n.push([
+						r === 0 ? e.date : "",
+						r === 0 ? String(e.invoiceNumber) : "",
+						r === 0 ? e.client : "",
+						t.productName,
+						String(t.quantity),
+						`$${t.unitPrice.toFixed(2)}`,
+						`$${t.totalPrice.toFixed(2)}`,
+						r === 0 ? e.paymentMethod : ""
+					]);
+				});
+			}), _(i, {
+				head: t,
+				body: n,
 				startY: 34,
 				styles: { fontSize: 7 },
 				headStyles: { fillColor: [
@@ -1879,30 +1819,24 @@ var PDFReportGenerator = class {
 					128,
 					185
 				] },
-				tableWidth: "auto"
-			});
-			finalY = doc.lastAutoTable.finalY + 10;
+				tableWidth: "auto",
+				didParseCell: (e) => {
+					e.section === "body" && e.column.index === 7 && e.cell.raw === "" && (e.cell.styles.textColor = [
+						255,
+						255,
+						255
+					]);
+				}
+			}), a = i.lastAutoTable.finalY + 10;
 		}
-		doc.setFontSize(10);
-		doc.text(`Total Ventas: ${totals.totalSales}`, 14, finalY);
-		doc.text(`Ingreso Total: $ ${totals.totalRevenue.toFixed(2)}`, 14, finalY + 6);
-		doc.text(`Promedio: $ ${totals.averageSale.toFixed(2)}`, 14, finalY + 12);
-		if (totals.cashSales !== void 0 || totals.cardSales !== void 0) {
-			doc.text(`Efectivo: ${totals.cashSales ?? 0} ventas  |  $ ${(totals.cashRevenue ?? 0).toFixed(2)}`, 14, finalY + 18);
-			doc.text(`Tarjeta: ${totals.cardSales ?? 0} ventas  |  $ ${(totals.cardRevenue ?? 0).toFixed(2)}`, 14, finalY + 24);
-		}
-		return new Uint8Array(doc.output("arraybuffer"));
+		return i.setFontSize(10), i.text(`Total Ventas: ${t.totalSales}`, 14, a), i.text(`Ingreso Total: $ ${t.totalRevenue.toFixed(2)}`, 14, a + 6), i.text(`Promedio: $ ${t.averageSale.toFixed(2)}`, 14, a + 12), (t.cashSales !== void 0 || t.cardSales !== void 0) && (i.text(`Efectivo: ${t.cashSales ?? 0} ventas  |  $ ${(t.cashRevenue ?? 0).toFixed(2)}`, 14, a + 18), i.text(`Tarjeta: ${t.cardSales ?? 0} ventas  |  $ ${(t.cardRevenue ?? 0).toFixed(2)}`, 14, a + 24)), new Uint8Array(i.output("arraybuffer"));
 	}
-	async generateInventoryReport(rows, metrics, title = "Reporte de Inventario") {
-		const doc = new jsPDF({
+	async generateInventoryReport(e, t, n = "Reporte de Inventario") {
+		let r = new g({
 			unit: "mm",
 			format: "a4"
 		});
-		doc.setFontSize(16);
-		doc.text(title, 14, 20);
-		doc.setFontSize(10);
-		doc.text(`Generado: ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`, 14, 28);
-		autoTable(doc, {
+		r.setFontSize(16), r.text(n, 14, 20), r.setFontSize(10), r.text(`Generado: ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`, 14, 28), _(r, {
 			head: [[
 				"SKU",
 				"Producto",
@@ -1913,15 +1847,15 @@ var PDFReportGenerator = class {
 				"P. Venta",
 				"Estado"
 			]],
-			body: rows.map((r) => [
-				r.sku,
-				r.name,
-				r.category,
-				String(r.stock),
-				r.minStock !== null ? String(r.minStock) : "-",
-				`$ ${r.purchasePrice.toFixed(2)}`,
-				`$ ${r.salePrice.toFixed(2)}`,
-				r.status === "ok" ? "OK" : r.status === "low" ? "Stock Bajo" : "Sin Stock"
+			body: e.map((e) => [
+				e.sku,
+				e.name,
+				e.category,
+				String(e.stock),
+				e.minStock === null ? "-" : String(e.minStock),
+				`$ ${e.purchasePrice.toFixed(2)}`,
+				`$ ${e.salePrice.toFixed(2)}`,
+				e.status === "ok" ? "OK" : e.status === "low" ? "Stock Bajo" : "Sin Stock"
 			]),
 			startY: 34,
 			styles: { fontSize: 7 },
@@ -1931,20 +1865,18 @@ var PDFReportGenerator = class {
 				96
 			] },
 			tableWidth: "auto",
-			didParseCell: (data) => {
-				if (data.section === "body" && data.column.index === 7) {
-					const status = data.cell.raw;
-					if (status === "Sin Stock") data.cell.styles.textColor = [
+			didParseCell: (e) => {
+				if (e.section === "body" && e.column.index === 7) {
+					let t = e.cell.raw;
+					t === "Sin Stock" ? e.cell.styles.textColor = [
 						255,
 						0,
 						0
-					];
-					else if (status === "Stock Bajo") data.cell.styles.textColor = [
+					] : t === "Stock Bajo" ? e.cell.styles.textColor = [
 						255,
 						165,
 						0
-					];
-					else data.cell.styles.textColor = [
+					] : e.cell.styles.textColor = [
 						0,
 						128,
 						0
@@ -1952,154 +1884,127 @@ var PDFReportGenerator = class {
 				}
 			}
 		});
-		const finalY = doc.lastAutoTable.finalY + 10 || 50;
-		doc.setFontSize(10);
-		doc.text(`Total Productos: ${metrics.totalProducts}`, 14, finalY);
-		doc.text(`Con Stock: ${metrics.productsWithStock}  |  Sin Stock: ${metrics.productsWithoutStock}  |  Stock Bajo: ${metrics.lowStockProducts}`, 14, finalY + 6);
-		doc.text(`Valor Compra: $ ${metrics.totalPurchaseValue.toFixed(2)}  |  Valor Venta: $ ${metrics.totalSaleValue.toFixed(2)}`, 14, finalY + 12);
-		doc.text(`Ganancia Potencial: $ ${metrics.potentialProfit.toFixed(2)}`, 14, finalY + 18);
-		return new Uint8Array(doc.output("arraybuffer"));
+		let i = r.lastAutoTable.finalY + 10 || 50;
+		return r.setFontSize(10), r.text(`Total Productos: ${t.totalProducts}`, 14, i), r.text(`Con Stock: ${t.productsWithStock}  |  Sin Stock: ${t.productsWithoutStock}  |  Stock Bajo: ${t.lowStockProducts}`, 14, i + 6), r.text(`Valor Compra: $ ${t.totalPurchaseValue.toFixed(2)}  |  Valor Venta: $ ${t.totalSaleValue.toFixed(2)}`, 14, i + 12), r.text(`Ganancia Potencial: $ ${t.potentialProfit.toFixed(2)}`, 14, i + 18), new Uint8Array(r.output("arraybuffer"));
 	}
-	async generateSaleReceipt(data) {
-		const doc = new jsPDF({
+	async generateSaleReceipt(e) {
+		let t = new g({
 			unit: "mm",
-			format: [80, 120 + data.items.length * 6]
-		});
-		let y = 10;
-		if (data.logoBase64) try {
-			doc.addImage(data.logoBase64, "PNG", 30, y, 20, 20);
-			y += 22;
+			format: [80, 120 + e.items.length * 6]
+		}), n = 10;
+		if (e.logoBase64) try {
+			t.addImage(e.logoBase64, "PNG", 30, n, 20, 20), n += 22;
 		} catch {}
-		doc.setFontSize(10);
-		doc.text(data.businessName, 40, y, { align: "center" });
-		y += 5;
-		doc.setFontSize(7);
-		if (data.businessAddress) {
-			doc.text(data.businessAddress, 40, y, { align: "center" });
-			y += 4;
-		}
-		if (data.businessPhone) {
-			doc.text(`Tel: ${data.businessPhone}`, 40, y, { align: "center" });
-			y += 4;
-		}
-		if (data.businessTaxId) {
-			doc.text(`RUC: ${data.businessTaxId}`, 40, y, { align: "center" });
-			y += 4;
-		}
-		y += 3;
-		doc.setFontSize(8);
-		doc.text("=".repeat(32), 5, y);
-		y += 4;
-		doc.text(`Ticket: #${data.saleId}`, 5, y);
-		y += 4;
-		doc.text(`Fecha: ${data.createdAt.toLocaleString("es-PE")}`, 5, y);
-		y += 4;
-		doc.text(`Cliente: ${data.clientName}`, 5, y);
-		y += 4;
-		if (data.clientDni) {
-			doc.text(`DNI: ${data.clientDni}`, 5, y);
-			y += 4;
-		}
-		if (data.clientTaxId) {
-			doc.text(`RUC: ${data.clientTaxId}`, 5, y);
-			y += 4;
-		}
-		doc.text(`Pago: ${data.paymentMethod === "CASH" ? "EFECTIVO" : "TARJETA"}`, 5, y);
-		y += 4;
-		doc.text("-".repeat(32), 5, y);
-		y += 5;
-		data.items.forEach((item) => {
-			doc.text(`${item.quantity} x ${item.productName}`, 5, y);
-			doc.text(`$ ${item.totalPrice.toFixed(2)}`, 75, y, { align: "right" });
-			y += 5;
-			if (item.discountName && item.discountAmount && item.discountAmount > 0) {
-				doc.setFontSize(6);
-				doc.text(`  Desc. ${item.discountName}: -$${item.discountAmount.toFixed(2)}`, 8, y);
-				y += 4;
-				doc.setFontSize(8);
-			}
-		});
-		doc.text("-".repeat(32), 5, y + 2);
-		y += 6;
-		doc.setFontSize(8);
-		doc.text(`Subtotal:`, 5, y);
-		doc.text(`$ ${data.subtotal.toFixed(2)}`, 75, y, { align: "right" });
-		y += 5;
-		if (data.discountTotal && data.discountTotal > 0) {
-			doc.text(`Descuento:`, 5, y);
-			doc.text(`-$${data.discountTotal.toFixed(2)}`, 75, y, { align: "right" });
-			y += 5;
-		}
-		if (data.taxAmount > 0) {
-			doc.text(`${data.taxType.toUpperCase()} (${(data.taxRate * 100).toFixed(1)}%):`, 5, y);
-			doc.text(`$ ${data.taxAmount.toFixed(2)}`, 75, y, { align: "right" });
-			y += 5;
-		}
-		doc.setFontSize(10);
-		doc.text(`TOTAL:`, 5, y + 2);
-		doc.text(`$ ${data.total.toFixed(2)}`, 75, y + 2, { align: "right" });
-		y += 8;
-		doc.setFontSize(7);
-		doc.text(data.ticketFooter || "Gracias por su compra", 40, y, { align: "center" });
-		return new Uint8Array(doc.output("arraybuffer"));
+		return t.setFontSize(10), t.text(e.businessName, 40, n, { align: "center" }), n += 5, t.setFontSize(7), e.businessAddress && (t.text(e.businessAddress, 40, n, { align: "center" }), n += 4), e.businessPhone && (t.text(`Tel: ${e.businessPhone}`, 40, n, { align: "center" }), n += 4), e.businessTaxId && (t.text(`RUC: ${e.businessTaxId}`, 40, n, { align: "center" }), n += 4), n += 3, t.setFontSize(8), t.text("=".repeat(32), 5, n), n += 4, t.text(`Ticket: #${e.saleId}`, 5, n), n += 4, t.text(`Fecha: ${e.createdAt.toLocaleString("es-PE")}`, 5, n), n += 4, t.text(`Cliente: ${e.clientName}`, 5, n), n += 4, e.clientDni && (t.text(`DNI: ${e.clientDni}`, 5, n), n += 4), e.clientTaxId && (t.text(`RUC: ${e.clientTaxId}`, 5, n), n += 4), t.text(`Pago: ${e.paymentMethod === "CASH" ? "EFECTIVO" : "TARJETA"}`, 5, n), n += 4, t.text("-".repeat(32), 5, n), n += 5, e.items.forEach((e) => {
+			t.text(`${e.quantity} x ${e.productName}`, 5, n), t.text(`$ ${e.totalPrice.toFixed(2)}`, 75, n, { align: "right" }), n += 5, e.discountName && e.discountAmount && e.discountAmount > 0 && (t.setFontSize(6), t.text(`  Desc. ${e.discountName}: -$${e.discountAmount.toFixed(2)}`, 8, n), n += 4, t.setFontSize(8));
+		}), t.text("-".repeat(32), 5, n + 2), n += 6, t.setFontSize(8), t.text("Subtotal:", 5, n), t.text(`$ ${e.subtotal.toFixed(2)}`, 75, n, { align: "right" }), n += 5, e.discountTotal && e.discountTotal > 0 && (t.text("Descuento:", 5, n), t.text(`-$${e.discountTotal.toFixed(2)}`, 75, n, { align: "right" }), n += 5), e.taxAmount > 0 && (t.text(`${e.taxType.toUpperCase()} (${(e.taxRate * 100).toFixed(1)}%):`, 5, n), t.text(`$ ${e.taxAmount.toFixed(2)}`, 75, n, { align: "right" }), n += 5), t.setFontSize(10), t.text("TOTAL:", 5, n + 2), t.text(`$ ${e.total.toFixed(2)}`, 75, n + 2, { align: "right" }), n += 8, t.setFontSize(7), t.text(e.ticketFooter || "Gracias por su compra", 40, n, { align: "center" }), new Uint8Array(t.output("arraybuffer"));
 	}
-	async generateCashCloseReport(data) {
-		const doc = new jsPDF({
+	async generatePurchaseInvoice(e) {
+		let t = new g({
 			unit: "mm",
 			format: "a4"
-		});
-		let y = 20;
-		doc.setFontSize(16);
-		doc.text("Reporte de Cierre de Caja", 14, y);
-		y += 8;
-		doc.setFontSize(10);
-		doc.text(data.businessName, 14, y);
-		y += 6;
-		doc.setFontSize(8);
-		doc.text(`Generado: ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`, 14, y);
-		y += 6;
-		doc.text(`Caja #${data.registerId}`, 14, y);
-		y += 5;
-		doc.text(`Apertura: ${data.openDate.toLocaleString("es-PE")}`, 14, y);
-		y += 5;
-		doc.text(`Cierre: ${data.closeDate.toLocaleString("es-PE")}`, 14, y);
-		y += 8;
-		const leftX = 14;
-		const rightX = 100;
-		const rowH = 7;
-		doc.setFontSize(9);
-		[
-			["Ventas Realizadas", String(data.salesCount)],
-			["Ventas Efectivo", `$ ${data.cashSales.toFixed(2)}`],
-			["Ventas Tarjeta", `$ ${data.cardSales.toFixed(2)}`]
-		].forEach(([label, value]) => {
-			doc.text(label, leftX, y);
-			doc.text(value, rightX, y);
-			y += rowH;
-		});
-		y += 4;
-		doc.setDrawColor(100, 100, 100);
-		doc.line(leftX, y, 190, y);
-		y += 6;
-		doc.setFontSize(10);
-		doc.text("RESUMEN", leftX, y);
-		y += 6;
-		[
-			["Fondo Inicial", `$ ${data.openingAmount.toFixed(2)}`],
-			["Total Ventas", `$ ${data.totalSales.toFixed(2)}`],
-			["Esperado (Fondo + Ventas)", `$ ${data.expectedCash.toFixed(2)}`],
-			["Real (Declarado)", `$ ${data.realCash.toFixed(2)}`]
-		].forEach(([label, value]) => {
-			doc.text(label, leftX, y);
-			doc.text(value, rightX, y);
-			y += rowH;
-		});
-		y += 3;
-		doc.setDrawColor(100, 100, 100);
-		doc.line(leftX, y, 190, y);
-		y += 6;
-		const diffLabel = data.difference >= 0 ? "SOBRANTE" : "FALTANTE";
-		const diffColor = data.difference === 0 ? [
+		}), n = 20;
+		t.setFontSize(16), t.text(e.businessName || "INVENTARIO-POS", 14, n), t.setFontSize(14), t.text(`FACTURA DE COMPRA #${e.purchaseId}`, 196, n, { align: "right" }), n += 6, t.setFontSize(9), t.setTextColor(90, 90, 90), e.businessAddress && (t.text(e.businessAddress, 14, n), n += 5), e.businessPhone && (t.text(`Tel: ${e.businessPhone}`, 14, n), n += 5), e.businessTaxId && (t.text(`RUC: ${e.businessTaxId}`, 14, n), n += 5), t.setTextColor(0, 0, 0);
+		let r = {
+			PENDING: "PENDIENTE",
+			RECEIVED: "RECIBIDA",
+			CANCELLED: "CANCELADA"
+		}, i = [
+			["Proveedor:", e.supplierName],
+			["RUC:", e.supplierRuc || "-"],
+			...e.supplierPhone ? [["Teléfono:", e.supplierPhone]] : [],
+			...e.supplierEmail ? [["Email:", e.supplierEmail]] : []
+		], a = [
+			["Fecha de compra:", new Date(e.createdAt).toLocaleDateString("es-PE")],
+			["Estado:", r[e.status] ?? e.status],
+			["Generado:", (/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")]
+		];
+		n += 2;
+		let o = n + 5;
+		t.setFontSize(9);
+		for (let [e, n] of i) t.setFont("helvetica", "bold"), t.text(e, 14, o), t.setFont("helvetica", "normal"), t.text(n, 34, o), o += 5;
+		let s = n + 5;
+		for (let [e, n] of a) t.setFont("helvetica", "bold"), t.text(e, 120, s), t.setFont("helvetica", "normal"), t.text(n, 155, s), s += 5;
+		n = Math.max(o, s) + 4, t.setDrawColor(180, 180, 180), t.line(14, n, 196, n), n += 8, _(t, {
+			head: [[
+				"Producto",
+				"SKU",
+				"Cantidad",
+				"Costo Unit.",
+				"Total"
+			]],
+			body: e.items.map((e) => [
+				e.productName,
+				e.sku || "-",
+				String(e.quantity),
+				`$ ${e.unitCost.toFixed(2)}`,
+				`$ ${e.totalPrice.toFixed(2)}`
+			]),
+			startY: n,
+			styles: { fontSize: 9 },
+			headStyles: { fillColor: [
+				41,
+				128,
+				185
+			] },
+			columnStyles: {
+				3: { halign: "right" },
+				4: { halign: "right" }
+			}
+		}), n = t.lastAutoTable.finalY + 10;
+		let c = ((e) => Math.round(e * 100) / 100)(e.totalAmount - e.paidAmount), l = c <= 0 && e.status !== "CANCELLED", u = e.paidAmount > 0 && c > 0;
+		return t.setFontSize(10), t.text("Total de la compra:", 120, n), t.text(`$ ${e.totalAmount.toFixed(2)}`, 196, n, { align: "right" }), n += 6, t.text("Pagado:", 120, n), t.text(`$ ${e.paidAmount.toFixed(2)}`, 196, n, { align: "right" }), n += 6, l ? (t.setTextColor(0, 128, 0), t.setFontSize(12), t.setFont("helvetica", "bold"), t.text("PAGADA EN SU TOTALIDAD", 120, n)) : (t.setTextColor(u ? 200 : 220, u ? 120 : 30, u ? 0 : 30), t.setFontSize(11), t.setFont("helvetica", "bold"), t.text(u ? "PAGO PARCIAL - Saldo:" : "POR PAGAR - Saldo total:", 120, n), t.text(`$ ${c.toFixed(2)}`, 196, n, { align: "right" })), t.setTextColor(0, 0, 0), t.setFont("helvetica", "normal"), n += 10, e.payments.length > 0 && (t.setFontSize(10), t.setFont("helvetica", "bold"), t.text("Historial de pagos:", 14, n), t.setFont("helvetica", "normal"), n += 4, _(t, {
+			head: [[
+				"#",
+				"Fecha de pago",
+				"Monto",
+				"Nota"
+			]],
+			body: e.payments.map((e, t) => [
+				String(t + 1),
+				new Date(e.date).toLocaleString("es-PE"),
+				`$ ${e.amount.toFixed(2)}`,
+				e.note || "-"
+			]),
+			startY: n,
+			styles: { fontSize: 8 },
+			headStyles: { fillColor: [
+				39,
+				174,
+				96
+			] },
+			columnStyles: { 2: { halign: "right" } }
+		}), n = t.lastAutoTable.finalY + 10), t.setFontSize(8), t.setTextColor(110, 110, 110), t.text("Documento generado automáticamente por el sistema.", 14, n), new Uint8Array(t.output("arraybuffer"));
+	}
+	async generatePaymentReceipt(e) {
+		let t = new g({
+			unit: "mm",
+			format: [80, 100 + e.allocations.length * 8]
+		}), n = 10;
+		t.setFontSize(10), t.text(e.businessName || "INVENTARIO-POS", 40, n, { align: "center" }), n += 5, t.setFontSize(8), t.setFont("helvetica", "bold"), t.text("RECIBO DE PAGO A PROVEEDOR", 40, n, { align: "center" }), t.setFont("helvetica", "normal"), n += 5, t.text("=".repeat(32), 5, n), n += 5, t.text(`Proveedor: ${e.supplierName}`, 5, n), n += 4, e.supplierRuc && (t.text(`RUC: ${e.supplierRuc}`, 5, n), n += 4), t.text(`Fecha: ${new Date(e.date).toLocaleString("es-PE")}`, 5, n), n += 4, t.text("-".repeat(32), 5, n), n += 5;
+		for (let r of e.allocations) t.text(`Compra #${r.purchaseId} (${new Date(r.purchaseDate).toLocaleDateString("es-PE")})`, 5, n), t.text(`$ ${r.amount.toFixed(2)}`, 75, n, { align: "right" }), n += 4, r.note && (t.setFontSize(6.5), t.text(`  Nota: ${r.note}`, 8, n), t.setFontSize(8), n += 4);
+		return t.text("-".repeat(32), 5, n + 1), n += 6, t.setFont("helvetica", "bold"), t.text("TOTAL PAGADO:", 5, n), t.text(`$ ${e.totalPaid.toFixed(2)}`, 75, n, { align: "right" }), t.setFont("helvetica", "normal"), n += 5, t.text("Saldo restante proveedor:", 5, n), t.text(`$ ${e.remainingDebt.toFixed(2)}`, 75, n, { align: "right" }), n += 8, t.setFontSize(7), t.text("¡Gracias por su puntualidad!", 40, n, { align: "center" }), new Uint8Array(t.output("arraybuffer"));
+	}
+	async generateCashCloseReport(e) {
+		let t = new g({
+			unit: "mm",
+			format: "a4"
+		}), n = 20;
+		t.setFontSize(16), t.text("Reporte de Cierre de Caja", 14, n), n += 8, t.setFontSize(10), t.text(e.businessName, 14, n), n += 6, t.setFontSize(8), t.text(`Generado: ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`, 14, n), n += 6, t.text(`Caja #${e.registerId}`, 14, n), n += 5, t.text(`Apertura: ${e.openDate.toLocaleString("es-PE")}`, 14, n), n += 5, t.text(`Cierre: ${e.closeDate.toLocaleString("es-PE")}`, 14, n), n += 8, t.setFontSize(9), [
+			["Ventas Realizadas", String(e.salesCount)],
+			["Ventas Efectivo", `$ ${e.cashSales.toFixed(2)}`],
+			["Ventas Tarjeta", `$ ${e.cardSales.toFixed(2)}`]
+		].forEach(([e, r]) => {
+			t.text(e, 14, n), t.text(r, 100, n), n += 7;
+		}), n += 4, t.setDrawColor(100, 100, 100), t.line(14, n, 190, n), n += 6, t.setFontSize(10), t.text("RESUMEN", 14, n), n += 6, [
+			["Fondo Inicial", `$ ${e.openingAmount.toFixed(2)}`],
+			["Total Ventas", `$ ${e.totalSales.toFixed(2)}`],
+			["Esperado (Fondo + Ventas)", `$ ${e.expectedCash.toFixed(2)}`],
+			["Real (Declarado)", `$ ${e.realCash.toFixed(2)}`]
+		].forEach(([e, r]) => {
+			t.text(e, 14, n), t.text(r, 100, n), n += 7;
+		}), n += 3, t.setDrawColor(100, 100, 100), t.line(14, n, 190, n), n += 6;
+		let r = e.difference >= 0 ? "SOBRANTE" : "FALTANTE", i = e.difference === 0 ? [
 			0,
 			128,
 			0
@@ -2108,40 +2013,22 @@ var PDFReportGenerator = class {
 			0,
 			0
 		];
-		doc.setTextColor(...diffColor);
-		doc.setFontSize(12);
-		doc.text(`${diffLabel}: $ ${Math.abs(data.difference).toFixed(2)}`, leftX, y);
-		doc.setTextColor(0, 0, 0);
-		y += 8;
-		doc.setFontSize(8);
-		doc.setTextColor(100, 100, 100);
-		doc.text(`Estado: ${data.status === "PERFECT" ? "Cuadra Perfectamente" : data.status === "SURPLUS" ? "Sobrante detectado" : "Faltante detectado"}`, leftX, y);
-		y += 6;
-		doc.text(`Firma del responsable: _______________________________`, leftX, y);
-		return new Uint8Array(doc.output("arraybuffer"));
+		return t.setTextColor(...i), t.setFontSize(12), t.text(`${r}: $ ${Math.abs(e.difference).toFixed(2)}`, 14, n), t.setTextColor(0, 0, 0), n += 8, t.setFontSize(8), t.setTextColor(100, 100, 100), t.text(`Estado: ${e.status === "PERFECT" ? "Cuadra Perfectamente" : e.status === "SURPLUS" ? "Sobrante detectado" : "Faltante detectado"}`, 14, n), n += 6, t.text("Firma del responsable: _______________________________", 14, n), new Uint8Array(t.output("arraybuffer"));
 	}
-};
-//#endregion
-//#region src/infrastructure/reports/ExcelReportGenerator.ts
-var ExcelReportGenerator = class {
-	async generateSalesReport(rows, totals, title = "Reporte de Ventas", _showTable = true) {
-		const workbook = new ExcelJS.Workbook();
-		workbook.creator = "POS Venta SIS";
-		workbook.created = /* @__PURE__ */ new Date();
-		const sheet = workbook.addWorksheet("Ventas");
-		sheet.mergeCells("A1:H1");
-		const titleCell = sheet.getCell("A1");
-		titleCell.value = title;
-		titleCell.font = {
+}, Ge = class {
+	async generateSalesReport(e, t, n = "Reporte de Ventas", r = !0) {
+		let i = new v.Workbook();
+		i.creator = "POS Venta SIS", i.created = /* @__PURE__ */ new Date();
+		let a = i.addWorksheet("Ventas");
+		a.mergeCells("A1:H1");
+		let o = a.getCell("A1");
+		o.value = n, o.font = {
 			size: 16,
-			bold: true
-		};
-		sheet.getCell("A2").value = `Generado: ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`;
-		sheet.getCell("A2").font = {
+			bold: !0
+		}, a.getCell("A2").value = `Generado: ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`, a.getCell("A2").font = {
 			size: 10,
-			italic: true
-		};
-		sheet.columns = [
+			italic: !0
+		}, a.columns = [
 			{
 				header: "Fecha",
 				key: "date",
@@ -2155,111 +2042,105 @@ var ExcelReportGenerator = class {
 			{
 				header: "Cliente",
 				key: "client",
-				width: 30
+				width: 25
 			},
 			{
-				header: "Items",
-				key: "itemsCount",
+				header: "Producto",
+				key: "product",
+				width: 35
+			},
+			{
+				header: "Cant",
+				key: "quantity",
 				width: 8
 			},
 			{
-				header: "Subtotal",
-				key: "subtotal",
-				width: 14
-			},
-			{
-				header: "Impuesto",
-				key: "tax",
-				width: 14
+				header: "P.Unit",
+				key: "unitPrice",
+				width: 12
 			},
 			{
 				header: "Total",
 				key: "total",
-				width: 14
+				width: 12
 			},
 			{
 				header: "Pago",
 				key: "paymentMethod",
-				width: 16
+				width: 14
 			}
 		];
-		const headerRow = sheet.getRow(4);
-		headerRow.font = {
-			bold: true,
+		let s = a.getRow(4);
+		s.font = {
+			bold: !0,
 			color: { argb: "FFFFFFFF" }
-		};
-		headerRow.fill = {
+		}, s.fill = {
 			type: "pattern",
 			pattern: "solid",
 			fgColor: { argb: "FF2980B9" }
-		};
-		headerRow.alignment = { horizontal: "center" };
-		rows.forEach((r) => {
-			sheet.addRow({
-				date: r.date,
-				invoiceNumber: r.invoiceNumber,
-				client: r.client,
-				itemsCount: r.itemsCount,
-				subtotal: r.subtotal,
-				tax: r.tax,
-				total: r.total,
-				paymentMethod: r.paymentMethod
+		}, s.alignment = { horizontal: "center" }, e.forEach((e) => {
+			e.items.length === 0 ? a.addRow({
+				date: e.date,
+				invoiceNumber: e.invoiceNumber,
+				client: e.client,
+				product: "-",
+				quantity: 0,
+				unitPrice: 0,
+				total: e.total,
+				paymentMethod: e.paymentMethod
+			}) : e.items.forEach((t, n) => {
+				a.addRow({
+					date: n === 0 ? e.date : "",
+					invoiceNumber: n === 0 ? e.invoiceNumber : "",
+					client: n === 0 ? e.client : "",
+					product: t.productName,
+					quantity: t.quantity,
+					unitPrice: t.unitPrice,
+					total: t.totalPrice,
+					paymentMethod: n === 0 ? e.paymentMethod : ""
+				});
 			});
 		});
-		const dataStartRow = 5;
-		const dataEndRow = dataStartRow + rows.length - 1;
-		sheet.addRow({});
-		const summaryRow = sheet.addRow({
+		let c = 5 + e.reduce((e, t) => e + Math.max(t.items.length, 1), 0) - 1;
+		a.addRow({});
+		let l = a.addRow({
 			date: "TOTALES",
-			itemsCount: totals.totalSales,
-			subtotal: { formula: `SUM(E${dataStartRow}:E${dataEndRow})` },
-			tax: { formula: `SUM(F${dataStartRow}:F${dataEndRow})` },
-			total: { formula: `SUM(G${dataStartRow}:G${dataEndRow})` }
+			product: t.totalSales + " ventas",
+			total: { formula: `SUM(G5:G${c})` }
 		});
-		summaryRow.font = { bold: true };
-		summaryRow.getCell(1).font = {
-			bold: true,
+		l.font = { bold: !0 }, l.getCell(1).font = {
+			bold: !0,
 			size: 11
 		};
-		const avgRow = sheet.addRow({
+		let u = a.addRow({
 			date: "Promedio",
-			total: totals.averageSale
+			total: t.averageSale
 		});
-		avgRow.font = { italic: true };
-		if (totals.cashSales !== void 0 || totals.cardSales !== void 0) {
-			sheet.addRow({});
-			sheet.addRow({
-				date: "Efectivo",
-				itemsCount: totals.cashSales ?? 0,
-				total: totals.cashRevenue ?? 0
-			});
-			sheet.addRow({
-				date: "Tarjeta",
-				itemsCount: totals.cardSales ?? 0,
-				total: totals.cardRevenue ?? 0
-			});
-		}
-		const buffer = await workbook.xlsx.writeBuffer();
-		return new Uint8Array(buffer);
+		u.font = { italic: !0 }, (t.cashSales !== void 0 || t.cardSales !== void 0) && (a.addRow({}), a.addRow({
+			date: "Efectivo",
+			product: `${t.cashSales ?? 0} ventas`,
+			total: t.cashRevenue ?? 0
+		}), a.addRow({
+			date: "Tarjeta",
+			product: `${t.cardSales ?? 0} ventas`,
+			total: t.cardRevenue ?? 0
+		}));
+		let d = await i.xlsx.writeBuffer();
+		return new Uint8Array(d);
 	}
-	async generateInventoryReport(rows, metrics, title = "Reporte de Inventario") {
-		const workbook = new ExcelJS.Workbook();
-		workbook.creator = "POS Venta SIS";
-		workbook.created = /* @__PURE__ */ new Date();
-		const sheet = workbook.addWorksheet("Inventario");
-		sheet.mergeCells("A1:H1");
-		const titleCell = sheet.getCell("A1");
-		titleCell.value = title;
-		titleCell.font = {
+	async generateInventoryReport(e, t, n = "Reporte de Inventario") {
+		let r = new v.Workbook();
+		r.creator = "POS Venta SIS", r.created = /* @__PURE__ */ new Date();
+		let i = r.addWorksheet("Inventario");
+		i.mergeCells("A1:H1");
+		let a = i.getCell("A1");
+		a.value = n, a.font = {
 			size: 16,
-			bold: true
-		};
-		sheet.getCell("A2").value = `Generado: ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`;
-		sheet.getCell("A2").font = {
+			bold: !0
+		}, i.getCell("A2").value = `Generado: ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`, i.getCell("A2").font = {
 			size: 10,
-			italic: true
-		};
-		sheet.columns = [
+			italic: !0
+		}, i.columns = [
 			{
 				header: "SKU",
 				key: "sku",
@@ -2301,81 +2182,65 @@ var ExcelReportGenerator = class {
 				width: 14
 			}
 		];
-		const headerRow = sheet.getRow(4);
-		headerRow.font = {
-			bold: true,
+		let o = i.getRow(4);
+		o.font = {
+			bold: !0,
 			color: { argb: "FFFFFFFF" }
-		};
-		headerRow.fill = {
+		}, o.fill = {
 			type: "pattern",
 			pattern: "solid",
 			fgColor: { argb: "FF27AE60" }
-		};
-		headerRow.alignment = { horizontal: "center" };
-		rows.forEach((r) => {
-			const statusCell = sheet.addRow({
-				sku: r.sku,
-				name: r.name,
-				category: r.category,
-				stock: r.stock,
-				minStock: r.minStock ?? "-",
-				purchasePrice: r.purchasePrice,
-				salePrice: r.salePrice,
-				status: r.status === "ok" ? "OK" : r.status === "low" ? "Stock Bajo" : "Sin Stock"
+		}, o.alignment = { horizontal: "center" }, e.forEach((e) => {
+			let t = i.addRow({
+				sku: e.sku,
+				name: e.name,
+				category: e.category,
+				stock: e.stock,
+				minStock: e.minStock ?? "-",
+				purchasePrice: e.purchasePrice,
+				salePrice: e.salePrice,
+				status: e.status === "ok" ? "OK" : e.status === "low" ? "Stock Bajo" : "Sin Stock"
 			}).getCell(8);
-			if (r.status === "out") statusCell.font = {
+			e.status === "out" ? t.font = {
 				color: { argb: "FFFF0000" },
-				bold: true
-			};
-			else if (r.status === "low") statusCell.font = {
+				bold: !0
+			} : e.status === "low" ? t.font = {
 				color: { argb: "FFFFA500" },
-				bold: true
-			};
-			else statusCell.font = { color: { argb: "FF008000" } };
-		});
-		sheet.addRow({});
-		const summaryRow = sheet.addRow({
+				bold: !0
+			} : t.font = { color: { argb: "FF008000" } };
+		}), i.addRow({});
+		let s = i.addRow({
 			sku: "RESUMEN",
-			stock: metrics.totalProducts,
-			purchasePrice: metrics.totalPurchaseValue,
-			salePrice: metrics.totalSaleValue
+			stock: t.totalProducts,
+			purchasePrice: t.totalPurchaseValue,
+			salePrice: t.totalSaleValue
 		});
-		summaryRow.font = { bold: true };
-		sheet.addRow({
+		s.font = { bold: !0 }, i.addRow({
 			sku: "Con Stock",
-			stock: metrics.productsWithStock
-		});
-		sheet.addRow({
+			stock: t.productsWithStock
+		}), i.addRow({
 			sku: "Sin Stock",
-			stock: metrics.productsWithoutStock
-		});
-		sheet.addRow({
+			stock: t.productsWithoutStock
+		}), i.addRow({
 			sku: "Stock Bajo",
-			stock: metrics.lowStockProducts
+			stock: t.lowStockProducts
 		});
-		const buffer = await workbook.xlsx.writeBuffer();
-		return new Uint8Array(buffer);
+		let c = await r.xlsx.writeBuffer();
+		return new Uint8Array(c);
 	}
-	async generateSaleReceipt(data) {
-		const workbook = new ExcelJS.Workbook();
-		workbook.creator = "POS Venta SIS";
-		workbook.created = /* @__PURE__ */ new Date();
-		const sheet = workbook.addWorksheet("Comprobante");
-		sheet.mergeCells("A1:D1");
-		const titleCell = sheet.getCell("A1");
-		titleCell.value = `${data.businessName} - Ticket #${data.saleId}`;
-		titleCell.font = {
+	async generateSaleReceipt(e) {
+		let t = new v.Workbook();
+		t.creator = "POS Venta SIS", t.created = /* @__PURE__ */ new Date();
+		let n = t.addWorksheet("Comprobante");
+		n.mergeCells("A1:D1");
+		let r = n.getCell("A1");
+		r.value = `${e.businessName} - Ticket #${e.saleId}`, r.font = {
 			size: 14,
-			bold: true
-		};
-		sheet.getCell("A2").value = `Fecha: ${data.createdAt.toLocaleString("es-PE")}`;
-		sheet.getCell("A2").font = {
+			bold: !0
+		}, n.getCell("A2").value = `Fecha: ${e.createdAt.toLocaleString("es-PE")}`, n.getCell("A2").font = {
 			size: 10,
-			italic: true
-		};
-		sheet.getCell("A3").value = `Cliente: ${data.clientName}`;
-		sheet.getCell("A4").value = `Pago: ${data.paymentMethod === "CASH" ? "EFECTIVO" : "TARJETA"}`;
-		sheet.columns = [
+			italic: !0
+		}, n.getCell("A3").value = `Cliente: ${e.clientName}`, n.getCell("A4").value = `Pago: ${e.paymentMethod === "CASH" ? "EFECTIVO" : "TARJETA"}`, n.columns = [
 			{
 				header: "Cant.",
 				key: "quantity",
@@ -2397,64 +2262,45 @@ var ExcelReportGenerator = class {
 				width: 14
 			}
 		];
-		const headerRow = sheet.getRow(6);
-		headerRow.font = {
-			bold: true,
+		let i = n.getRow(6);
+		i.font = {
+			bold: !0,
 			color: { argb: "FFFFFFFF" }
-		};
-		headerRow.fill = {
+		}, i.fill = {
 			type: "pattern",
 			pattern: "solid",
 			fgColor: { argb: "FF2980B9" }
-		};
-		data.items.forEach((item) => {
-			sheet.addRow({
-				quantity: item.quantity,
-				productName: item.productName,
-				unitPrice: item.unitPrice,
-				totalPrice: item.totalPrice
+		}, e.items.forEach((e) => {
+			n.addRow({
+				quantity: e.quantity,
+				productName: e.productName,
+				unitPrice: e.unitPrice,
+				totalPrice: e.totalPrice
 			});
 		});
-		const summaryRow = 6 + data.items.length + 1;
-		sheet.addRow({});
-		sheet.getCell(`A${summaryRow + 1}`).value = "Subtotal:";
-		sheet.getCell(`D${summaryRow + 1}`).value = data.subtotal;
-		sheet.getCell(`D${summaryRow + 1}`).numFmt = "#,##0.00";
-		if (data.taxAmount > 0) {
-			sheet.getCell(`A${summaryRow + 2}`).value = `${data.taxType.toUpperCase()} (${(data.taxRate * 100).toFixed(1)}%):`;
-			sheet.getCell(`D${summaryRow + 2}`).value = data.taxAmount;
-			sheet.getCell(`D${summaryRow + 2}`).numFmt = "#,##0.00";
-		}
-		const totalRow = data.taxAmount > 0 ? summaryRow + 3 : summaryRow + 2;
-		sheet.getCell(`A${totalRow}`).value = "TOTAL:";
-		sheet.getCell(`A${totalRow}`).font = {
-			bold: true,
+		let a = 6 + e.items.length + 1;
+		n.addRow({}), n.getCell(`A${a + 1}`).value = "Subtotal:", n.getCell(`D${a + 1}`).value = e.subtotal, n.getCell(`D${a + 1}`).numFmt = "#,##0.00", e.taxAmount > 0 && (n.getCell(`A${a + 2}`).value = `${e.taxType.toUpperCase()} (${(e.taxRate * 100).toFixed(1)}%):`, n.getCell(`D${a + 2}`).value = e.taxAmount, n.getCell(`D${a + 2}`).numFmt = "#,##0.00");
+		let o = e.taxAmount > 0 ? a + 3 : a + 2;
+		n.getCell(`A${o}`).value = "TOTAL:", n.getCell(`A${o}`).font = {
+			bold: !0,
 			size: 12
-		};
-		sheet.getCell(`D${totalRow}`).value = data.total;
-		sheet.getCell(`D${totalRow}`).font = {
-			bold: true,
+		}, n.getCell(`D${o}`).value = e.total, n.getCell(`D${o}`).font = {
+			bold: !0,
 			size: 12
-		};
-		sheet.getCell(`D${totalRow}`).numFmt = "#,##0.00";
-		const buffer = await workbook.xlsx.writeBuffer();
-		return new Uint8Array(buffer);
+		}, n.getCell(`D${o}`).numFmt = "#,##0.00";
+		let s = await t.xlsx.writeBuffer();
+		return new Uint8Array(s);
 	}
-	async generateCashCloseReport(data) {
-		const workbook = new ExcelJS.Workbook();
-		workbook.creator = "POS Venta SIS";
-		workbook.created = /* @__PURE__ */ new Date();
-		const sheet = workbook.addWorksheet("Cierre de Caja");
-		sheet.mergeCells("A1:B1");
-		const titleCell = sheet.getCell("A1");
-		titleCell.value = `${data.businessName} - Cierre de Caja #${data.registerId}`;
-		titleCell.font = {
+	async generateCashCloseReport(e) {
+		let t = new v.Workbook();
+		t.creator = "POS Venta SIS", t.created = /* @__PURE__ */ new Date();
+		let n = t.addWorksheet("Cierre de Caja");
+		n.mergeCells("A1:B1");
+		let r = n.getCell("A1");
+		r.value = `${e.businessName} - Cierre de Caja #${e.registerId}`, r.font = {
 			size: 14,
-			bold: true
-		};
-		sheet.getCell("A3").value = `Apertura: ${data.openDate.toLocaleString("es-PE")}`;
-		sheet.getCell("A4").value = `Cierre: ${data.closeDate.toLocaleString("es-PE")}`;
-		sheet.columns = [{
+			bold: !0
+		}, n.getCell("A3").value = `Apertura: ${e.openDate.toLocaleString("es-PE")}`, n.getCell("A4").value = `Cierre: ${e.closeDate.toLocaleString("es-PE")}`, n.columns = [{
 			header: "Concepto",
 			key: "concept",
 			width: 30
@@ -2462,28 +2308,26 @@ var ExcelReportGenerator = class {
 			header: "Valor",
 			key: "value",
 			width: 20
-		}];
-		sheet.addRow({});
-		const summaryHeaderRow = sheet.addRow({
+		}], n.addRow({});
+		let i = n.addRow({
 			concept: "RESUMEN",
 			value: ""
 		});
-		summaryHeaderRow.font = {
-			bold: true,
+		i.font = {
+			bold: !0,
 			size: 11
-		};
-		[
+		}, [
 			{
 				concept: "Ventas Realizadas",
-				value: data.salesCount
+				value: e.salesCount
 			},
 			{
 				concept: "Ventas Efectivo",
-				value: data.cashSales
+				value: e.cashSales
 			},
 			{
 				concept: "Ventas Tarjeta",
-				value: data.cardSales
+				value: e.cardSales
 			},
 			{
 				concept: "",
@@ -2491,250 +2335,234 @@ var ExcelReportGenerator = class {
 			},
 			{
 				concept: "Fondo Inicial",
-				value: data.openingAmount
+				value: e.openingAmount
 			},
 			{
 				concept: "Total Ventas",
-				value: data.totalSales
+				value: e.totalSales
 			},
 			{
 				concept: "Esperado",
-				value: data.expectedCash
+				value: e.expectedCash
 			},
 			{
 				concept: "Real (Declarado)",
-				value: data.realCash
+				value: e.realCash
 			}
-		].forEach((r) => {
-			const row = sheet.addRow({
-				concept: r.concept,
-				value: typeof r.value === "number" ? r.value : r.value
+		].forEach((e) => {
+			let t = n.addRow({
+				concept: e.concept,
+				value: (e.value, e.value)
 			});
-			if (typeof r.value === "number" && r.concept) row.getCell(2).numFmt = r.concept.includes("Realizadas") ? "#,##0" : "#,##0.00";
+			typeof e.value == "number" && e.concept && (t.getCell(2).numFmt = e.concept.includes("Realizadas") ? "#,##0" : "#,##0.00");
 		});
-		const diffRow = sheet.addRow({
-			concept: data.difference >= 0 ? "SOBRANTE" : "FALTANTE",
-			value: Math.abs(data.difference)
+		let a = n.addRow({
+			concept: e.difference >= 0 ? "SOBRANTE" : "FALTANTE",
+			value: Math.abs(e.difference)
 		});
-		diffRow.font = {
-			bold: true,
+		a.font = {
+			bold: !0,
 			size: 12,
-			color: { argb: data.difference === 0 ? "FF008000" : "FFC80000" }
-		};
-		diffRow.getCell(2).numFmt = "#,##0.00";
-		const buffer = await workbook.xlsx.writeBuffer();
-		return new Uint8Array(buffer);
+			color: { argb: e.difference === 0 ? "FF008000" : "FFC80000" }
+		}, a.getCell(2).numFmt = "#,##0.00";
+		let o = await t.xlsx.writeBuffer();
+		return new Uint8Array(o);
 	}
-};
-//#endregion
-//#region src/backend/services/ProductService.ts
-var ProductService = class {
+	async generatePurchaseInvoice(e) {
+		throw Error("La factura de compra solo está disponible en formato PDF");
+	}
+	async generatePaymentReceipt(e) {
+		throw Error("El recibo de pago solo está disponible en formato PDF");
+	}
+}, Ke = class {
 	productRepo;
 	categoryRepo;
 	auditLogRepo;
-	constructor(productRepo, categoryRepo, auditLogRepo) {
-		this.productRepo = productRepo;
-		this.categoryRepo = categoryRepo;
-		this.auditLogRepo = auditLogRepo;
+	purchaseRepo;
+	constructor(e, t, n, r) {
+		this.productRepo = e, this.categoryRepo = t, this.auditLogRepo = n, this.purchaseRepo = r;
 	}
-	async getAllProducts(search, categoryId) {
-		return this.productRepo.findAll(search, categoryId);
+	async getAllProducts(e, t) {
+		return this.productRepo.findAll(e, t);
 	}
-	async getProductById(id) {
-		const product = await this.productRepo.findById(id);
-		if (!product) throw new NotFoundError("Producto");
-		return product;
+	async getProductById(e) {
+		let t = await this.productRepo.findById(e);
+		if (!t) throw new k("Producto");
+		return t;
 	}
-	async getLowStockProducts(threshold) {
+	async getLowStockProducts(e) {
 		return this.productRepo.findLowStock();
 	}
-	async createProduct(data, userId = 1) {
-		const validated = productSchema.parse(data);
-		if (await this.productRepo.findBySku(validated.sku)) throw new ConflictError(`El SKU ${validated.sku} ya se encuentra registrado.`);
-		if (validated.category_id) {
-			if (!await this.categoryRepo.findById(validated.category_id)) throw new NotFoundError("Categoría");
-		}
-		const initialStock = validated.stock || 0;
-		const product = await this.productRepo.create(validated);
-		if (initialStock > 0) await this.productRepo.createMovement({
-			product_id: product.id,
+	async createProduct(e, t = 1) {
+		let n = Se.parse(e);
+		if (await this.productRepo.findBySku(n.sku)) throw new j(`El SKU ${n.sku} ya se encuentra registrado.`);
+		if (n.category_id && !await this.categoryRepo.findById(n.category_id)) throw new k("Categoría");
+		let r = n.stock || 0, i = await this.productRepo.create(n);
+		return r > 0 && await this.productRepo.createMovement({
+			product_id: i.id,
 			type: "ENTRADA",
-			quantity: initialStock,
+			quantity: r,
 			reason: "INICIAL"
-		});
-		await this.auditLogRepo.create({
-			userId,
+		}), await this.auditLogRepo.create({
+			userId: t,
 			action: "CREATE_PRODUCT",
 			entity: "products",
-			entity_id: product.id
-		});
-		return {
-			success: true,
-			id: product.id
+			entity_id: i.id
+		}), {
+			success: !0,
+			id: i.id
 		};
 	}
-	async updateProduct(id, data, userId = 1) {
-		const existingProduct = await this.productRepo.findById(id);
-		if (!existingProduct) throw new NotFoundError("Producto");
-		const validated = productSchema.parse(data);
-		if (validated.sku !== existingProduct.sku) {
-			if (await this.productRepo.findBySku(validated.sku)) throw new ConflictError(`El SKU ${validated.sku} ya se encuentra registrado.`);
-		}
-		if (validated.category_id) {
-			if (!await this.categoryRepo.findById(validated.category_id)) throw new NotFoundError("Categoría");
-		}
-		const product = await this.productRepo.update(id, validated);
-		await this.auditLogRepo.create({
-			userId,
+	async updateProduct(e, t, n = 1) {
+		let r = await this.productRepo.findById(e);
+		if (!r) throw new k("Producto");
+		let i = Se.parse(t);
+		if (i.sku !== r.sku && await this.productRepo.findBySku(i.sku)) throw new j(`El SKU ${i.sku} ya se encuentra registrado.`);
+		if (i.category_id && !await this.categoryRepo.findById(i.category_id)) throw new k("Categoría");
+		let a = await this.productRepo.update(e, i);
+		return await this.auditLogRepo.create({
+			userId: n,
 			action: "UPDATE_PRODUCT",
 			entity: "products",
-			entity_id: product.id
-		});
-		return {
-			success: true,
-			product
+			entity_id: a.id
+		}), {
+			success: !0,
+			product: a
 		};
 	}
-	async deleteProduct(id, userId = 1) {
-		if (!await this.productRepo.findById(id)) throw new NotFoundError("Producto");
-		const salesCount = await this.productRepo.getSalesCount(id);
-		if (salesCount > 0) throw new BusinessRuleError(`No se puede eliminar el producto porque tiene ${salesCount} venta(s) asociada(s).`);
-		await this.productRepo.delete(id);
-		await this.auditLogRepo.create({
-			userId,
+	async deleteProduct(e, t = 1) {
+		if (!await this.productRepo.findById(e)) throw new k("Producto");
+		let n = await this.productRepo.getSalesCount(e);
+		if (n > 0) throw new M(`No se puede eliminar el producto porque tiene ${n} venta(s) asociada(s).`);
+		return await this.productRepo.delete(e), await this.auditLogRepo.create({
+			userId: t,
 			action: "DELETE_PRODUCT",
 			entity: "products",
-			entity_id: id
-		});
-		return { success: true };
+			entity_id: e
+		}), { success: !0 };
 	}
-	async addStock(productId, quantity, userId = 1, reason = "AJUSTE") {
-		if (!await this.productRepo.findById(productId)) throw new NotFoundError("Producto");
-		if (quantity <= 0) throw new ValidationError("La cantidad debe ser mayor a cero.");
-		await this.productRepo.updateStock(productId, quantity);
-		await this.productRepo.createMovement({
-			product_id: productId,
+	async addStock(e, t, n = 1, r = "AJUSTE") {
+		let i = await this.productRepo.findById(e);
+		if (!i) throw new k("Producto");
+		if (t <= 0) throw new A("La cantidad debe ser mayor a cero.");
+		await this.productRepo.updateStock(e, t), await this.productRepo.createMovement({
+			product_id: e,
 			type: "ENTRADA",
-			quantity,
-			reason
+			quantity: t,
+			reason: r
 		});
-		await this.auditLogRepo.create({
-			userId,
+		let a = !1;
+		return r === "COMPRA" && i.supplier_id && i.price_purchase > 0 && this.purchaseRepo && (await this.purchaseRepo.createReceivedWithoutStock({
+			supplier_id: i.supplier_id,
+			items: [{
+				product_id: e,
+				quantity: t,
+				unit_cost: i.price_purchase
+			}]
+		}), a = !0), await this.auditLogRepo.create({
+			userId: n,
 			action: "STOCK_ENTRADA",
 			entity: "products",
-			entity_id: productId
-		});
-		return { success: true };
+			entity_id: e
+		}), {
+			success: !0,
+			debt_created: a,
+			debt_amount: a ? Math.round(t * i.price_purchase * 100) / 100 : 0
+		};
 	}
-	async removeStock(productId, quantity, userId = 1, reason = "AJUSTE") {
-		const product = await this.productRepo.findById(productId);
-		if (!product) throw new NotFoundError("Producto");
-		if (quantity <= 0) throw new ValidationError("La cantidad debe ser mayor a cero.");
-		if (product.stock < quantity) throw new BusinessRuleError(`Stock insuficiente. Stock actual: ${product.stock}, Cantidad solicitada: ${quantity}`);
-		await this.productRepo.updateStock(productId, -quantity);
-		const updated = await this.productRepo.findById(productId);
-		if (updated && updated.stock < 0) throw new BusinessRuleError("Error interno: el stock no puede ser negativo");
-		await this.productRepo.createMovement({
-			product_id: productId,
+	async removeStock(e, t, n = 1, r = "AJUSTE") {
+		let i = await this.productRepo.findById(e);
+		if (!i) throw new k("Producto");
+		if (t <= 0) throw new A("La cantidad debe ser mayor a cero.");
+		if (i.stock < t) throw new M(`Stock insuficiente. Stock actual: ${i.stock}, Cantidad solicitada: ${t}`);
+		await this.productRepo.updateStock(e, -t);
+		let a = await this.productRepo.findById(e);
+		if (a && a.stock < 0) throw new M("Error interno: el stock no puede ser negativo");
+		return await this.productRepo.createMovement({
+			product_id: e,
 			type: "SALIDA",
-			quantity,
-			reason
-		});
-		await this.auditLogRepo.create({
-			userId,
+			quantity: t,
+			reason: r
+		}), await this.auditLogRepo.create({
+			userId: n,
 			action: "STOCK_SALIDA",
 			entity: "products",
-			entity_id: productId
-		});
-		return { success: true };
+			entity_id: e
+		}), { success: !0 };
 	}
-	async getInventoryMovements(productId, limit = 50) {
-		if (!await this.productRepo.findById(productId)) throw new NotFoundError("Producto");
-		return this.productRepo.getMovements(productId, limit);
+	async getInventoryMovements(e, t = 50) {
+		if (!await this.productRepo.findById(e)) throw new k("Producto");
+		return this.productRepo.getMovements(e, t);
 	}
-};
-//#endregion
-//#region src/backend/services/ClientService.ts
-var ClientService = class {
+}, qe = class {
 	clientRepo;
 	auditLogRepo;
-	constructor(clientRepo, auditLogRepo) {
-		this.clientRepo = clientRepo;
-		this.auditLogRepo = auditLogRepo;
+	constructor(e, t) {
+		this.clientRepo = e, this.auditLogRepo = t;
 	}
-	async getAllClients(search) {
-		return this.clientRepo.findAll(search);
+	async getAllClients(e) {
+		return this.clientRepo.findAll(e);
 	}
-	async getClientById(id) {
-		return await findOrThrow(() => this.clientRepo.findById(id), "Cliente", id);
+	async getClientById(e) {
+		return await R(() => this.clientRepo.findById(e), "Cliente", e);
 	}
-	async createClient(data, userId = 1) {
-		const validated = clientSchema.parse(data);
-		if (await this.clientRepo.findByDni(validated.dni)) throw new ConflictError(`El DNI ${validated.dni} ya se encuentra registrado.`);
-		if (await this.clientRepo.findByCode(validated.code)) throw new ConflictError(`El código ${validated.code} ya se encuentra registrado.`);
-		if (validated.tax_id) {
-			if (await this.clientRepo.findByTaxId(validated.tax_id)) throw new ConflictError(`El RUC ${validated.tax_id} ya se encuentra registrado.`);
-		}
-		const client = await this.clientRepo.create(validated);
-		await this.auditLogRepo.create({
-			userId,
+	async createClient(e, t = 1) {
+		let n = Ee.parse(e);
+		if (await this.clientRepo.findByDni(n.dni)) throw new j(`El DNI ${n.dni} ya se encuentra registrado.`);
+		if (await this.clientRepo.findByCode(n.code)) throw new j(`El código ${n.code} ya se encuentra registrado.`);
+		if (n.tax_id && await this.clientRepo.findByTaxId(n.tax_id)) throw new j(`El RUC ${n.tax_id} ya se encuentra registrado.`);
+		let r = await this.clientRepo.create(n);
+		return await this.auditLogRepo.create({
+			userId: t,
 			action: "CREATE_CLIENT",
 			entity: "clients",
-			entity_id: client.id
-		});
-		return {
-			success: true,
-			id: client.id
+			entity_id: r.id
+		}), {
+			success: !0,
+			id: r.id
 		};
 	}
-	async updateClient(id, data, userId = 1) {
-		await findOrThrow(() => this.clientRepo.findById(id), "Cliente", id);
-		const validated = clientSchema.parse(data);
-		const existingDni = await this.clientRepo.findByDni(validated.dni);
-		if (existingDni && existingDni.id !== id) throw new ConflictError(`El DNI ${validated.dni} ya se encuentra registrado.`);
-		const existingCode = await this.clientRepo.findByCode(validated.code);
-		if (existingCode && existingCode.id !== id) throw new ConflictError(`El código ${validated.code} ya se encuentra registrado.`);
-		if (validated.tax_id) {
-			const existingTaxId = await this.clientRepo.findByTaxId(validated.tax_id);
-			if (existingTaxId && existingTaxId.id !== id) throw new ConflictError(`El RUC ${validated.tax_id} ya se encuentra registrado.`);
+	async updateClient(e, t, n = 1) {
+		await R(() => this.clientRepo.findById(e), "Cliente", e);
+		let r = Ee.parse(t), i = await this.clientRepo.findByDni(r.dni);
+		if (i && i.id !== e) throw new j(`El DNI ${r.dni} ya se encuentra registrado.`);
+		let a = await this.clientRepo.findByCode(r.code);
+		if (a && a.id !== e) throw new j(`El código ${r.code} ya se encuentra registrado.`);
+		if (r.tax_id) {
+			let t = await this.clientRepo.findByTaxId(r.tax_id);
+			if (t && t.id !== e) throw new j(`El RUC ${r.tax_id} ya se encuentra registrado.`);
 		}
-		const client = await this.clientRepo.update(id, validated);
-		await this.auditLogRepo.create({
-			userId,
+		let o = await this.clientRepo.update(e, r);
+		return await this.auditLogRepo.create({
+			userId: n,
 			action: "UPDATE_CLIENT",
 			entity: "clients",
-			entity_id: client.id
-		});
-		return {
-			success: true,
-			client
+			entity_id: o.id
+		}), {
+			success: !0,
+			client: o
 		};
 	}
-	async deleteClient(id, userId = 1) {
-		await findOrThrow(() => this.clientRepo.findById(id), "Cliente", id);
-		const salesCount = await this.clientRepo.getSalesCount(id);
-		if (salesCount > 0) throw new BusinessRuleError(`No se puede eliminar el cliente porque tiene ${salesCount} venta(s) asociada(s).`);
-		await this.clientRepo.delete(id);
-		await this.auditLogRepo.create({
-			userId,
+	async deleteClient(e, t = 1) {
+		await R(() => this.clientRepo.findById(e), "Cliente", e);
+		let n = await this.clientRepo.getSalesCount(e);
+		if (n > 0) throw new M(`No se puede eliminar el cliente porque tiene ${n} venta(s) asociada(s).`);
+		return await this.clientRepo.delete(e), await this.auditLogRepo.create({
+			userId: t,
 			action: "DELETE_CLIENT",
 			entity: "clients",
-			entity_id: id
-		});
-		return { success: true };
+			entity_id: e
+		}), { success: !0 };
 	}
-};
-//#endregion
-//#region src/domain/value-objects/Percentage.ts
-var Percentage = class Percentage {
+}, Je = class e {
 	_value;
-	constructor(_value) {
-		this._value = _value;
+	constructor(e) {
+		this._value = e;
 	}
-	static create(value) {
-		if (!Number.isFinite(value)) throw new ValidationError("Percentage must be a finite number");
-		if (value < 0 || value > 100) throw new ValidationError("Percentage must be between 0 and 100");
-		return new Percentage(value);
+	static create(t) {
+		if (!Number.isFinite(t)) throw new A("Percentage must be a finite number");
+		if (t < 0 || t > 100) throw new A("Percentage must be between 0 and 100");
+		return new e(t);
 	}
 	get value() {
 		return this._value;
@@ -2742,22 +2570,22 @@ var Percentage = class Percentage {
 	get decimal() {
 		return this._value / 100;
 	}
-	of(amount) {
-		return Money.create(amount).multiply(this.decimal).value;
+	of(e) {
+		return N.create(e).multiply(this.decimal).value;
 	}
-	apply(amount) {
-		return amount.multiply(this.decimal);
+	apply(e) {
+		return e.multiply(this.decimal);
 	}
-	addTo(amount) {
-		const part = this.apply(amount);
-		return amount.add(part);
+	addTo(e) {
+		let t = this.apply(e);
+		return e.add(t);
 	}
-	subtractFrom(amount) {
-		const part = this.apply(amount);
-		return amount.subtract(part);
+	subtractFrom(e) {
+		let t = this.apply(e);
+		return e.subtract(t);
 	}
-	equals(other) {
-		return this._value === other._value;
+	equals(e) {
+		return this._value === e._value;
 	}
 	toString() {
 		return `${this._value}%`;
@@ -2765,10 +2593,7 @@ var Percentage = class Percentage {
 	toNumber() {
 		return this._value;
 	}
-};
-//#endregion
-//#region src/backend/services/SaleService.ts
-var SaleService = class {
+}, Ye = class {
 	saleRepo;
 	productRepo;
 	clientRepo;
@@ -2777,1044 +2602,935 @@ var SaleService = class {
 	auditLogRepo;
 	discountRepo;
 	dashboardService;
-	constructor(saleRepo, productRepo, clientRepo, cashRegisterRepo, settingsRepo, auditLogRepo, discountRepo, dashboardService) {
-		this.saleRepo = saleRepo;
-		this.productRepo = productRepo;
-		this.clientRepo = clientRepo;
-		this.cashRegisterRepo = cashRegisterRepo;
-		this.settingsRepo = settingsRepo;
-		this.auditLogRepo = auditLogRepo;
-		this.discountRepo = discountRepo;
-		this.dashboardService = dashboardService;
+	constructor(e, t, n, r, i, a, o, s) {
+		this.saleRepo = e, this.productRepo = t, this.clientRepo = n, this.cashRegisterRepo = r, this.settingsRepo = i, this.auditLogRepo = a, this.discountRepo = o, this.dashboardService = s;
 	}
-	async getAllSales(startDate, endDate, clientId, cashRegisterId) {
-		const filter = {};
-		if (startDate) filter.startDate = startDate;
-		if (endDate) filter.endDate = endDate;
-		if (clientId) filter.clientId = clientId;
-		if (cashRegisterId) filter.cashRegisterId = cashRegisterId;
-		return this.saleRepo.findAll(filter);
+	async getAllSales(e, t, n, r) {
+		let i = {};
+		return e && (i.startDate = e), t && (i.endDate = t), n && (i.clientId = n), r && (i.cashRegisterId = r), this.saleRepo.findAll(i);
 	}
-	async getSaleDetails(id) {
-		const sale = await this.saleRepo.findById(id);
-		if (!sale) throw new NotFoundError("Venta");
-		return sale;
+	async getSaleDetails(e) {
+		let t = await this.saleRepo.findById(e);
+		if (!t) throw new k("Venta");
+		return t;
 	}
 	async getTodaySales() {
 		return this.saleRepo.findToday();
 	}
-	async getSalesStats(startDate, endDate) {
-		return this.saleRepo.getStats(startDate, endDate);
+	async getSalesStats(e, t) {
+		return this.saleRepo.getStats(e, t);
 	}
 	async getLastSale() {
 		return this.saleRepo.findLast();
 	}
-	async registerSale(saleData, itemsData, userId = 1) {
-		const validated = saleSchema.parse({
-			...saleData,
-			items: itemsData
+	async registerSale(e, t, n = 1) {
+		let r = we.parse({
+			...e,
+			items: t
 		});
-		if (!await this.cashRegisterRepo.findOpen()) throw new BusinessRuleError("La caja no está abierta o no existe.");
-		let finalClientId = validated.client_id;
-		const clientDni = validated.client_dni?.trim() || void 0;
-		const clientName = validated.client_name?.trim() || void 0;
-		if (Boolean(clientDni) !== Boolean(clientName)) throw new BusinessRuleError("Debe proporcionar el nombre y el documento del cliente.");
-		if (clientDni && clientName && !finalClientId) {
-			const existingClient = await this.clientRepo.findByDni(clientDni);
-			if (existingClient) finalClientId = existingClient.id;
-			else finalClientId = (await this.clientRepo.create({
-				dni: clientDni,
-				name: clientName,
+		if (!await this.cashRegisterRepo.findOpen()) throw new M("La caja no está abierta o no existe.");
+		let i = r.client_id, a = r.client_dni?.trim() || void 0, o = r.client_name?.trim() || void 0;
+		if (!!a != !!o) throw new M("Debe proporcionar el nombre y el documento del cliente.");
+		if (a && o && !i) {
+			let e = await this.clientRepo.findByDni(a);
+			i = e ? e.id : (await this.clientRepo.create({
+				dni: a,
+				name: o,
 				code: `CLI-${Date.now()}`
 			})).id;
 		}
-		finalClientId ??= 1;
-		if (!await this.clientRepo.findById(finalClientId)) throw new NotFoundError("Cliente", finalClientId);
-		const productIds = validated.items.map((item) => item.product_id);
-		const products = await this.productRepo.findByIds(productIds);
-		const productMap = new Map(products.map((product) => [product.id, product]));
-		for (const item of validated.items) {
-			const product = productMap.get(item.product_id);
-			if (!product) throw new NotFoundError(`Producto`, item.product_id);
-			if (!Number.isFinite(product.price_sale) || product.price_sale < 0 || !Number.isFinite(product.price_purchase) || product.price_purchase < 0) throw new BusinessRuleError(`El producto "${product.name}" tiene precios inválidos.`);
-			if (product.stock < item.quantity) throw new BusinessRuleError(`Stock insuficiente para "${product.name}". Stock actual: ${product.stock}, Cantidad solicitada: ${item.quantity}`);
+		if (i ??= 1, !await this.clientRepo.findById(i)) throw new k("Cliente", i);
+		let s = r.items.map((e) => e.product_id), c = await this.productRepo.findByIds(s), l = new Map(c.map((e) => [e.id, e]));
+		for (let e of r.items) {
+			let t = l.get(e.product_id);
+			if (!t) throw new k("Producto", e.product_id);
+			if (!Number.isFinite(t.price_sale) || t.price_sale < 0 || !Number.isFinite(t.price_purchase) || t.price_purchase < 0) throw new M(`El producto "${t.name}" tiene precios inválidos.`);
+			if (t.stock < e.quantity) throw new M(`Stock insuficiente para "${t.name}". Stock actual: ${t.stock}, Cantidad solicitada: ${e.quantity}`);
 		}
-		const rawTotalMoney = validated.items.reduce((total, item) => {
-			const product = productMap.get(item.product_id);
-			if (!product) throw new NotFoundError("Producto", item.product_id);
-			return total.add(Money.create(product.price_sale).multiply(item.quantity));
-		}, Money.zero());
-		const rawTotal = rawTotalMoney.toNumber();
-		const itemsWithPurchasePrice = await Promise.all(validated.items.map(async (item) => {
-			const product = productMap.get(item.product_id);
-			if (!product) throw new NotFoundError("Producto", item.product_id);
-			const unitPrice = product.price_sale;
-			const lineTotal = Money.create(unitPrice).multiply(item.quantity);
-			let discountAmountMoney = Money.zero();
-			let finalUnitPrice = unitPrice;
-			let discountName = null;
-			let discountType = null;
-			let discountValue = null;
-			if (item.discount_id) {
-				const discount = await this.discountRepo.findById(item.discount_id);
-				if (!discount) throw new NotFoundError("Descuento", item.discount_id);
-				if (!discount.is_active) throw new BusinessRuleError(`El descuento "${discount.name}" no está activo.`);
-				if (discount.expires_at && discount.expires_at.getTime() <= Date.now()) throw new BusinessRuleError(`El descuento "${discount.name}" ya venció.`);
-				if (!Number.isFinite(discount.value) || discount.value < 0 || discount.type === "PERCENTAGE" && discount.value > 100 || !["PERCENTAGE", "FIXED_AMOUNT"].includes(discount.type)) throw new BusinessRuleError(`El descuento "${discount.name}" tiene una configuración inválida.`);
-				if (!(await this.discountRepo.findApplicableToProduct(item.product_id, rawTotal)).some((applicableDiscount) => applicableDiscount.id === discount.id)) throw new BusinessRuleError(`El descuento "${discount.name}" no es aplicable a este producto o importe.`);
-				discountName = discount.name;
-				discountType = discount.type;
-				discountValue = discount.value;
-				if (discount.type === "PERCENTAGE") discountAmountMoney = Percentage.create(discount.value).apply(lineTotal);
+		let u = r.items.reduce((e, t) => {
+			let n = l.get(t.product_id);
+			if (!n) throw new k("Producto", t.product_id);
+			return e.add(N.create(n.price_sale).multiply(t.quantity));
+		}, N.zero()), d = u.toNumber(), f = await Promise.all(r.items.map(async (e) => {
+			let t = l.get(e.product_id);
+			if (!t) throw new k("Producto", e.product_id);
+			let n = t.price_sale, r = N.create(n).multiply(e.quantity), i = N.zero(), a = n, o = null, s = null, c = null;
+			if (e.discount_id) {
+				let t = await this.discountRepo.findById(e.discount_id);
+				if (!t) throw new k("Descuento", e.discount_id);
+				if (!t.is_active) throw new M(`El descuento "${t.name}" no está activo.`);
+				if (t.expires_at && t.expires_at.getTime() <= Date.now()) throw new M(`El descuento "${t.name}" ya venció.`);
+				if (!Number.isFinite(t.value) || t.value < 0 || t.type === "PERCENTAGE" && t.value > 100 || !["PERCENTAGE", "FIXED_AMOUNT"].includes(t.type)) throw new M(`El descuento "${t.name}" tiene una configuración inválida.`);
+				if (!(await this.discountRepo.findApplicableToProduct(e.product_id, d)).some((e) => e.id === t.id)) throw new M(`El descuento "${t.name}" no es aplicable a este producto o importe.`);
+				if (o = t.name, s = t.type, c = t.value, t.type === "PERCENTAGE") i = Je.create(t.value).apply(r);
 				else {
-					const fixedDiscount = Money.create(discount.value);
-					discountAmountMoney = fixedDiscount.isGreaterThan(lineTotal) ? lineTotal : fixedDiscount;
+					let e = N.create(t.value);
+					i = e.isGreaterThan(r) ? r : e;
 				}
 			}
-			finalUnitPrice = lineTotal.subtract(discountAmountMoney).multiply(1 / item.quantity).toNumber();
-			return {
-				product_id: item.product_id,
-				quantity: item.quantity,
-				unit_price: unitPrice,
-				purchase_price: product.price_purchase,
-				discount_name: discountName,
-				discount_type: discountType,
-				discount_value: discountValue,
-				discount_amount: discountAmountMoney.toNumber(),
-				final_unit_price: finalUnitPrice
+			return a = r.subtract(i).multiply(1 / e.quantity).toNumber(), {
+				product_id: e.product_id,
+				quantity: e.quantity,
+				unit_price: n,
+				purchase_price: t.price_purchase,
+				discount_name: o,
+				discount_type: s,
+				discount_value: c,
+				discount_amount: i.toNumber(),
+				final_unit_price: a
 			};
-		}));
-		const totalDiscountMoney = itemsWithPurchasePrice.reduce((total, item) => total.add(Money.create(item.discount_amount || 0)), Money.zero());
-		const taxSettings = taxSettingsSchema.parse(await this.settingsRepo.getTaxSettings());
-		const discountedTotal = rawTotalMoney.subtract(totalDiscountMoney);
-		let subtotalMoney = discountedTotal;
-		let taxAmountMoney = Money.zero();
-		if (taxSettings.taxType !== "none" && taxSettings.taxRate > 0) {
-			const taxRate = Money.ratioFromNumber(taxSettings.taxRate);
-			if (taxSettings.taxIncluded) {
-				taxAmountMoney = discountedTotal.multiplyRatio(taxRate.numerator, taxRate.denominator + taxRate.numerator);
-				subtotalMoney = discountedTotal.subtract(taxAmountMoney);
-			} else taxAmountMoney = subtotalMoney.multiplyRatio(taxRate.numerator, taxRate.denominator);
+		})), p = f.reduce((e, t) => e.add(N.create(t.discount_amount || 0)), N.zero()), m = Te.parse(await this.settingsRepo.getTaxSettings()), h = u.subtract(p), g = h, _ = N.zero();
+		if (m.taxType !== "none" && m.taxRate > 0) {
+			let e = N.ratioFromNumber(m.taxRate);
+			m.taxIncluded ? (_ = h.multiplyRatio(e.numerator, e.denominator + e.numerator), g = h.subtract(_)) : _ = g.multiplyRatio(e.numerator, e.denominator);
 		}
-		const totalMoney = subtotalMoney.add(taxAmountMoney);
-		const subtotal = subtotalMoney.toNumber();
-		const taxAmount = taxAmountMoney.toNumber();
-		const total = totalMoney.toNumber();
-		const totalDiscount = totalDiscountMoney.toNumber();
-		const registerInput = {
-			cash_register_id: validated.cash_register_id,
-			client_id: finalClientId,
-			subtotal,
-			tax_amount: taxAmount,
-			total,
-			discount_total: totalDiscount,
-			items: itemsWithPurchasePrice,
-			payment_method: validated.payment_method,
-			exchange_rate: validated.exchange_rate ?? 0
-		};
-		const saleId = await this.saleRepo.registerSale(registerInput);
-		this.dashboardService.invalidateCache();
-		await this.auditLogRepo.create({
-			userId,
+		let v = g.add(_), y = g.toNumber(), b = _.toNumber(), ee = v.toNumber(), x = p.toNumber(), te = {
+			cash_register_id: r.cash_register_id,
+			client_id: i,
+			subtotal: y,
+			tax_amount: b,
+			total: ee,
+			discount_total: x,
+			items: f,
+			payment_method: r.payment_method,
+			exchange_rate: r.exchange_rate ?? 0
+		}, S = await this.saleRepo.registerSale(te);
+		return this.dashboardService.invalidateCache(), await this.auditLogRepo.create({
+			userId: n,
 			action: "CREATE_SALE",
 			entity: "sales",
-			entity_id: saleId
-		});
-		return {
-			success: true,
-			id: saleId
+			entity_id: S
+		}), {
+			success: !0,
+			id: S
 		};
 	}
-	async cancelSale(saleId, userId = 1) {
-		if (!await this.saleRepo.findById(saleId)) throw new NotFoundError("Venta");
-		await this.saleRepo.cancelSale(saleId);
-		this.dashboardService.invalidateCache();
-		await this.auditLogRepo.create({
-			userId,
+	async cancelSale(e, t = 1) {
+		if (!await this.saleRepo.findById(e)) throw new k("Venta");
+		return await this.saleRepo.cancelSale(e), this.dashboardService.invalidateCache(), await this.auditLogRepo.create({
+			userId: t,
 			action: "CANCEL_SALE",
 			entity: "sales",
-			entity_id: saleId
-		});
-		return { success: true };
+			entity_id: e
+		}), { success: !0 };
 	}
-};
-//#endregion
-//#region src/backend/services/CashRegisterService.ts
-var CashRegisterService = class {
+}, Xe = class {
 	cashRegisterRepo;
 	auditLogRepo;
-	constructor(cashRegisterRepo, auditLogRepo) {
-		this.cashRegisterRepo = cashRegisterRepo;
-		this.auditLogRepo = auditLogRepo;
+	constructor(e, t) {
+		this.cashRegisterRepo = e, this.auditLogRepo = t;
 	}
 	async getOpenRegister() {
 		return this.cashRegisterRepo.findOpen();
 	}
-	async getAllRegisters(startDate, endDate) {
-		return this.cashRegisterRepo.findAll(startDate, endDate);
+	async getAllRegisters(e, t) {
+		return this.cashRegisterRepo.findAll(e, t);
 	}
-	async getRegisterDetails(id) {
-		const register = await this.cashRegisterRepo.findById(id);
-		if (!register) throw new NotFoundError("Caja");
-		return register;
+	async getRegisterDetails(e) {
+		let t = await this.cashRegisterRepo.findById(e);
+		if (!t) throw new k("Caja");
+		return t;
 	}
-	async openRegister(openingAmount, userId = 1) {
-		if (!Number.isFinite(openingAmount) || openingAmount < 0) throw new ValidationError("El monto de apertura no puede ser negativo.");
-		if (await this.cashRegisterRepo.findOpen()) throw new ConflictError("Ya hay una caja abierta para el día de hoy.");
-		const cashRegister = await this.cashRegisterRepo.create(openingAmount);
-		await this.auditLogRepo.create({
-			userId,
+	async openRegister(e, t = 1) {
+		if (!Number.isFinite(e) || e < 0) throw new A("El monto de apertura no puede ser negativo.");
+		if (await this.cashRegisterRepo.findOpen()) throw new j("Ya hay una caja abierta para el día de hoy.");
+		let n = await this.cashRegisterRepo.create(e);
+		return await this.auditLogRepo.create({
+			userId: t,
 			action: "OPEN_CASH_REGISTER",
 			entity: "cash_registers",
-			entity_id: cashRegister.id
-		});
-		return {
-			success: true,
-			id: cashRegister.id
+			entity_id: n.id
+		}), {
+			success: !0,
+			id: n.id
 		};
 	}
-	async closeRegister(registerId, closingAmount, userId = 1) {
-		if (!Number.isFinite(closingAmount) || closingAmount < 0) throw new ValidationError("El monto de cierre no puede ser negativo.");
-		const register = await this.cashRegisterRepo.findById(registerId);
-		if (!register) throw new NotFoundError("Caja");
-		const openingMoney = Money.create(register.opening_amount);
-		const totalSalesMoney = Money.create(register.total_sales);
-		const expectedCashMoney = openingMoney.add(totalSalesMoney);
-		const closingMoney = Money.create(closingAmount);
-		const differenceMoney = closingMoney.subtractSigned(expectedCashMoney);
-		const expectedCash = expectedCashMoney.toNumber();
-		const difference = differenceMoney.toNumber();
-		const salesCount = await this.cashRegisterRepo.getSalesCount(register.id, register.opened_at);
-		const status = differenceMoney.cents === 0n ? "PERFECT" : differenceMoney.cents > 0n ? "SURPLUS" : "MISSING";
-		await this.cashRegisterRepo.close(register.id, closingMoney.toNumber(), difference, status);
-		await this.auditLogRepo.create({
-			userId,
+	async closeRegister(e, t, n = 1) {
+		if (!Number.isFinite(t) || t < 0) throw new A("El monto de cierre no puede ser negativo.");
+		let r = await this.cashRegisterRepo.findById(e);
+		if (!r) throw new k("Caja");
+		let i = N.create(r.opening_amount), a = N.create(r.total_sales), o = i.add(a), s = N.create(t), c = s.subtractSigned(o), l = o.toNumber(), u = c.toNumber(), d = await this.cashRegisterRepo.getSalesCount(r.id, r.opened_at), f = c.cents === 0n ? "PERFECT" : c.cents > 0n ? "SURPLUS" : "MISSING";
+		return await this.cashRegisterRepo.close(r.id, s.toNumber(), u, f), await this.auditLogRepo.create({
+			userId: n,
 			action: "CLOSE_CASH_REGISTER",
 			entity: "cash_registers",
-			entity_id: register.id
-		});
-		return {
-			success: true,
-			registerId: register.id,
-			openingAmount: register.opening_amount,
-			totalSales: register.total_sales,
-			expectedCash,
-			realCash: closingMoney.toNumber(),
-			difference,
-			status,
-			salesCount
+			entity_id: r.id
+		}), {
+			success: !0,
+			registerId: r.id,
+			openingAmount: r.opening_amount,
+			totalSales: r.total_sales,
+			expectedCash: l,
+			realCash: s.toNumber(),
+			difference: u,
+			status: f,
+			salesCount: d
 		};
 	}
-	async getDailySummary(registerId) {
-		return this.cashRegisterRepo.getDailySummary(registerId);
+	async getDailySummary(e) {
+		return this.cashRegisterRepo.getDailySummary(e);
 	}
-};
-//#endregion
-//#region src/backend/services/SupplierService.ts
-var SupplierService = class {
+}, Ze = class {
 	supplierRepo;
 	auditLogRepo;
-	constructor(supplierRepo, auditLogRepo) {
-		this.supplierRepo = supplierRepo;
-		this.auditLogRepo = auditLogRepo;
+	cashRegisterRepo;
+	constructor(e, t, n) {
+		this.supplierRepo = e, this.auditLogRepo = t, this.cashRegisterRepo = n;
 	}
-	async getAllSuppliers(search) {
+	async getAllSuppliers(e) {
 		try {
-			return await this.supplierRepo.findAll(search);
-		} catch (error) {
-			logger.error("Get all suppliers error:", error);
-			throw new Error("Error al obtener proveedores");
+			return await this.supplierRepo.findAll(e);
+		} catch (e) {
+			throw D.error("Get all suppliers error:", e), Error("Error al obtener proveedores");
 		}
 	}
-	async getSupplierById(id) {
+	async getSupplierById(e) {
 		try {
-			const supplier = await this.supplierRepo.findById(id);
-			if (!supplier) throw new NotFoundError("Proveedor");
-			return supplier;
-		} catch (error) {
-			logger.error("Get supplier by ID error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Proveedor");
-			throw error;
+			let t = await this.supplierRepo.findById(e);
+			if (!t) throw new k("Proveedor");
+			return t;
+		} catch (e) {
+			throw D.error("Get supplier by ID error:", e), e.code === "P2025" ? new k("Proveedor") : e;
 		}
 	}
-	async createSupplier(data, createdBy) {
+	async createSupplier(e, t) {
 		try {
-			if (data.ruc) {
-				if (await this.supplierRepo.findByRuc(data.ruc)) throw new ConflictError(`El RUC ${data.ruc} ya está registrado`);
-			}
-			const supplier = await this.supplierRepo.create(data);
-			await this.auditLogRepo.create({
-				userId: createdBy,
+			if (e.ruc && await this.supplierRepo.findByRuc(e.ruc)) throw new j(`El RUC ${e.ruc} ya está registrado`);
+			let n = await this.supplierRepo.create(e);
+			return await this.auditLogRepo.create({
+				userId: t,
 				action: "CREATE_SUPPLIER",
 				entity: "suppliers",
-				entity_id: supplier.id
-			});
-			return supplier;
-		} catch (error) {
-			logger.error("Create supplier error:", error);
-			if (error.code === "P2002") throw new ConflictError("El RUC ya está en uso");
-			throw error;
+				entity_id: n.id
+			}), n;
+		} catch (e) {
+			throw D.error("Create supplier error:", e), e.code === "P2002" ? new j("El RUC ya está en uso") : e;
 		}
 	}
-	async updateSupplier(id, data, updatedBy) {
+	async updateSupplier(e, t, n) {
 		try {
-			const existing = await this.supplierRepo.findById(id);
-			if (!existing) throw new NotFoundError("Proveedor");
-			if (data.ruc && data.ruc !== existing.ruc) {
-				if (await this.supplierRepo.findByRuc(data.ruc)) throw new ConflictError(`El RUC ${data.ruc} ya está registrado`);
-			}
-			const supplier = await this.supplierRepo.update(id, data);
-			await this.auditLogRepo.create({
-				userId: updatedBy,
+			let r = await this.supplierRepo.findById(e);
+			if (!r) throw new k("Proveedor");
+			if (t.ruc && t.ruc !== r.ruc && await this.supplierRepo.findByRuc(t.ruc)) throw new j(`El RUC ${t.ruc} ya está registrado`);
+			let i = await this.supplierRepo.update(e, t);
+			return await this.auditLogRepo.create({
+				userId: n,
 				action: "UPDATE_SUPPLIER",
 				entity: "suppliers",
-				entity_id: id
-			});
-			return supplier;
-		} catch (error) {
-			logger.error("Update supplier error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Proveedor");
-			throw error;
+				entity_id: e
+			}), i;
+		} catch (e) {
+			throw D.error("Update supplier error:", e), e.code === "P2025" ? new k("Proveedor") : e;
 		}
 	}
-	async deleteSupplier(id, deletedBy) {
+	async deleteSupplier(e, t) {
 		try {
-			if (!await this.supplierRepo.findById(id)) throw new NotFoundError("Proveedor");
-			if (await this.supplierRepo.hasProducts(id)) throw new BusinessRuleError("No se puede eliminar el proveedor porque tiene producto(s) asociado(s)");
-			if (await this.supplierRepo.hasPurchases(id)) throw new BusinessRuleError("No se puede eliminar el proveedor porque tiene compra(s) asociada(s)");
-			await this.supplierRepo.delete(id);
-			await this.auditLogRepo.create({
-				userId: deletedBy,
+			if (!await this.supplierRepo.findById(e)) throw new k("Proveedor");
+			if (await this.supplierRepo.hasProducts(e)) throw new M("No se puede eliminar el proveedor porque tiene producto(s) asociado(s)");
+			if (await this.supplierRepo.hasPurchases(e)) throw new M("No se puede eliminar el proveedor porque tiene compra(s) asociada(s)");
+			return await this.supplierRepo.delete(e), await this.auditLogRepo.create({
+				userId: t,
 				action: "DELETE_SUPPLIER",
 				entity: "suppliers",
-				entity_id: id
-			});
-			return { success: true };
-		} catch (error) {
-			logger.error("Delete supplier error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Proveedor");
-			throw error;
+				entity_id: e
+			}), { success: !0 };
+		} catch (e) {
+			throw D.error("Delete supplier error:", e), e.code === "P2025" ? new k("Proveedor") : e;
 		}
 	}
-};
-//#endregion
-//#region src/backend/services/PurchaseService.ts
-var PurchaseService = class {
+	async getAccountsPayable() {
+		try {
+			let [e, t] = await Promise.all([this.supplierRepo.getAccountsPayable(), this.getCashPosition()]);
+			return {
+				payables: e,
+				cashPosition: t
+			};
+		} catch (e) {
+			throw D.error("Get accounts payable error:", e), Error("Error al obtener cuentas por pagar");
+		}
+	}
+	async getSupplierDebt(e) {
+		try {
+			let t = await this.supplierRepo.findById(e);
+			if (!t) throw new k("Proveedor");
+			let n = (await this.supplierRepo.getOutstandingPurchases(e)).map((e) => ({
+				id: e.id,
+				total_amount: e.total_amount,
+				paid_amount: e.paid_amount ?? 0,
+				remaining: Math.round((e.total_amount - (e.paid_amount ?? 0)) * 100) / 100,
+				created_at: e.created_at
+			}));
+			return {
+				supplier: t,
+				purchases: n,
+				total_owed: Math.round(n.reduce((e, t) => e + t.remaining, 0) * 100) / 100,
+				cashPosition: await this.getCashPosition()
+			};
+		} catch (e) {
+			throw D.error("Get supplier debt error:", e), e;
+		}
+	}
+	async getCashPosition() {
+		let [e, t] = await Promise.all([this.cashRegisterRepo.getTotalInflow(), this.supplierRepo.getTotalPaid()]), n = (e) => Math.round(e * 100) / 100;
+		return {
+			total_inflow: n(e),
+			paid_to_suppliers: n(t),
+			available: n(e - t)
+		};
+	}
+	async paySupplier(e, t, n, r) {
+		try {
+			if (!Number.isFinite(t) || t <= 0) throw new A("El monto del pago debe ser mayor a cero");
+			if (t = Math.round(t * 100) / 100, !await this.supplierRepo.findById(e)) throw new k("Proveedor");
+			let i = await this.supplierRepo.getOutstandingPurchases(e), a = i.reduce((e, t) => e + (t.total_amount - (t.paid_amount ?? 0)), 0);
+			if (a <= 0) throw new M("Este proveedor no tiene deudas pendientes");
+			if (t > a + .001) throw new M(`El pago excede la deuda del proveedor ($${a.toFixed(2)})`);
+			let o = await this.getCashPosition();
+			if (o.available <= 0) throw new M("No hay saldo disponible: el dinero que ingresa por ventas aún no cubre los pagos realizados");
+			if (t > o.available + .001) throw new M(`Saldo insuficiente. Disponible: $${o.available.toFixed(2)} (ingresos $${o.total_inflow.toFixed(2)} − pagos $${o.paid_to_suppliers.toFixed(2)})`);
+			let s = t, c = [];
+			for (let t of i) {
+				if (s <= 0) break;
+				let i = t.total_amount - (t.paid_amount ?? 0), a = Math.round(Math.min(s, i) * 100) / 100, o = await this.supplierRepo.registerPayment({
+					supplier_id: e,
+					purchase_id: t.id,
+					amount: a,
+					note: r,
+					created_by: n
+				});
+				c.push(o.id), await this.supplierRepo.applyPaymentToPurchase(t.id, a), s -= a;
+			}
+			return await this.auditLogRepo.create({
+				userId: n,
+				action: "PAY_SUPPLIER",
+				entity: "suppliers",
+				entity_id: e
+			}), D.info(`Pago a proveedor ${e}: $${t} por usuario ${n}`), {
+				success: !0,
+				paid: t,
+				remaining_debt: Math.round((a - t) * 100) / 100,
+				payment_ids: c
+			};
+		} catch (e) {
+			throw D.error("Pay supplier error:", e), e;
+		}
+	}
+	async getSupplierPayments(e) {
+		try {
+			if (!await this.supplierRepo.findById(e)) throw new k("Proveedor");
+			return this.supplierRepo.getPayments(e);
+		} catch (e) {
+			throw D.error("Get supplier payments error:", e), e;
+		}
+	}
+	async getPaymentsByIds(e) {
+		return this.supplierRepo.getPaymentsByIds(e);
+	}
+	async getSupplierRemainingDebt(e) {
+		let t = await this.supplierRepo.getOutstandingPurchases(e);
+		return Math.round(t.reduce((e, t) => e + (t.total_amount - (t.paid_amount ?? 0)), 0) * 100) / 100;
+	}
+}, Qe = class {
 	purchaseRepo;
 	supplierRepo;
 	productRepo;
 	auditLogRepo;
-	constructor(purchaseRepo, supplierRepo, productRepo, auditLogRepo) {
-		this.purchaseRepo = purchaseRepo;
-		this.supplierRepo = supplierRepo;
-		this.productRepo = productRepo;
-		this.auditLogRepo = auditLogRepo;
+	constructor(e, t, n, r) {
+		this.purchaseRepo = e, this.supplierRepo = t, this.productRepo = n, this.auditLogRepo = r;
 	}
-	async getAllPurchases(supplierId, status) {
+	async getAllPurchases(e, t) {
 		try {
-			return await this.purchaseRepo.findAll(supplierId, status);
-		} catch (error) {
-			logger.error("Get all purchases error:", error);
-			throw new Error("Error al obtener compras");
+			return await this.purchaseRepo.findAll(e, t);
+		} catch (e) {
+			throw D.error("Get all purchases error:", e), Error("Error al obtener compras");
 		}
 	}
-	async getPurchaseById(id) {
+	async getPurchaseById(e) {
 		try {
-			const purchase = await this.purchaseRepo.findById(id);
-			if (!purchase) throw new NotFoundError("Compra");
-			return purchase;
-		} catch (error) {
-			logger.error("Get purchase by ID error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Compra");
-			throw error;
+			let t = await this.purchaseRepo.findById(e);
+			if (!t) throw new k("Compra");
+			return t;
+		} catch (e) {
+			throw D.error("Get purchase by ID error:", e), e.code === "P2025" ? new k("Compra") : e;
 		}
 	}
-	async createPurchase(data, createdBy) {
+	async createPurchase(e, t) {
 		try {
-			if (!await this.supplierRepo.findById(data.supplier_id)) throw new NotFoundError("Proveedor");
-			const productIds = data.items.map((item) => item.product_id);
-			if ((await this.productRepo.findByIds(productIds)).length !== productIds.length) throw new NotFoundError("Producto", "uno o más productos no existen");
-			const purchase = await this.purchaseRepo.create(data);
-			await this.auditLogRepo.create({
-				userId: createdBy,
+			if (!await this.supplierRepo.findById(e.supplier_id)) throw new k("Proveedor");
+			let n = e.items.map((e) => e.product_id);
+			if ((await this.productRepo.findByIds(n)).length !== n.length) throw new k("Producto", "uno o más productos no existen");
+			let r = await this.purchaseRepo.create(e);
+			return await this.auditLogRepo.create({
+				userId: t,
 				action: "CREATE_PURCHASE",
 				entity: "purchases",
-				entity_id: purchase.id
-			});
-			return purchase;
-		} catch (error) {
-			logger.error("Create purchase error:", error);
-			throw error;
+				entity_id: r.id
+			}), r;
+		} catch (e) {
+			throw D.error("Create purchase error:", e), e;
 		}
 	}
-	async receivePurchase(purchaseId, receivedBy) {
+	async receivePurchase(e, t) {
 		try {
-			await this.purchaseRepo.receive(purchaseId);
-			await this.auditLogRepo.create({
-				userId: receivedBy,
+			return await this.purchaseRepo.receive(e), await this.auditLogRepo.create({
+				userId: t,
 				action: "RECEIVE_PURCHASE",
 				entity: "purchases",
-				entity_id: purchaseId
-			});
-			return { success: true };
-		} catch (error) {
-			logger.error("Receive purchase error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Compra");
-			throw error;
+				entity_id: e
+			}), { success: !0 };
+		} catch (e) {
+			throw D.error("Receive purchase error:", e), e.code === "P2025" ? new k("Compra") : e;
 		}
 	}
-	async updatePaymentStatus(purchaseId, paymentStatus) {
+	async updatePaymentStatus(e, t) {
 		try {
-			await this.purchaseRepo.updatePaymentStatus(purchaseId, paymentStatus);
-			return { success: true };
-		} catch (error) {
-			logger.error("Update payment status error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Compra");
-			throw error;
+			return await this.purchaseRepo.updatePaymentStatus(e, t), { success: !0 };
+		} catch (e) {
+			throw D.error("Update payment status error:", e), e.code === "P2025" ? new k("Compra") : e;
 		}
 	}
-	async cancelPurchase(purchaseId, cancelledBy) {
+	async cancelPurchase(e, t) {
 		try {
-			await this.purchaseRepo.cancel(purchaseId);
-			await this.auditLogRepo.create({
-				userId: cancelledBy,
+			return await this.purchaseRepo.cancel(e), await this.auditLogRepo.create({
+				userId: t,
 				action: "CANCEL_PURCHASE",
 				entity: "purchases",
-				entity_id: purchaseId
-			});
-			return { success: true };
-		} catch (error) {
-			logger.error("Cancel purchase error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Compra");
-			throw error;
+				entity_id: e
+			}), { success: !0 };
+		} catch (e) {
+			throw D.error("Cancel purchase error:", e), e.code === "P2025" ? new k("Compra") : e;
 		}
 	}
-};
-//#endregion
-//#region src/backend/services/SettingsService.ts
-var SettingsService = class {
+	async getPurchaseInvoiceData(e) {
+		let t = await this.purchaseRepo.findById(e);
+		if (!t) throw new k("Compra");
+		let n = t.supplier;
+		if (!n) throw new k("Proveedor");
+		let r = await this.supplierRepo.getPaymentsByPurchase(e), i = (e) => Math.round(e * 100) / 100;
+		return {
+			purchaseId: t.id,
+			supplierName: n.name,
+			supplierRuc: n.ruc ?? null,
+			supplierPhone: n.phone ?? null,
+			supplierEmail: n.email ?? null,
+			createdAt: t.created_at,
+			status: t.status,
+			items: (t.items || []).map((e) => ({
+				productName: e.product?.name ?? `Producto #${e.product_id}`,
+				sku: e.product?.sku ?? null,
+				quantity: e.quantity,
+				unitCost: Number(e.unit_cost),
+				totalPrice: i(e.quantity * Number(e.unit_cost))
+			})),
+			totalAmount: i(Number(t.total_amount)),
+			paidAmount: i(Number(t.paid_amount ?? 0)),
+			remainingAmount: i(Number(t.total_amount) - Number(t.paid_amount ?? 0)),
+			payments: r.map((e) => ({
+				date: e.created_at,
+				amount: Number(e.amount),
+				note: e.note
+			}))
+		};
+	}
+}, $e = class {
 	settingsRepo;
-	constructor(settingsRepo) {
-		this.settingsRepo = settingsRepo;
+	constructor(e) {
+		this.settingsRepo = e;
 	}
 	async getSettings() {
 		return this.settingsRepo.getAll();
 	}
-	async updateSettings(settings) {
+	async updateSettings(e) {
 		if ([
 			"tax_rate",
 			"tax_type",
 			"tax_included"
-		].some((key) => key in settings)) {
-			const currentTaxSettings = await this.settingsRepo.getTaxSettings();
-			const taxIncluded = settings.tax_included === void 0 ? currentTaxSettings.taxIncluded : settings.tax_included === "true" ? true : settings.tax_included === "false" ? false : void 0;
-			taxSettingsSchema.parse({
-				taxRate: settings.tax_rate === void 0 ? currentTaxSettings.taxRate : Number(settings.tax_rate),
-				taxType: settings.tax_type ?? currentTaxSettings.taxType,
-				taxIncluded
+		].some((t) => t in e)) {
+			let t = await this.settingsRepo.getTaxSettings(), n = e.tax_included === void 0 ? t.taxIncluded : e.tax_included === "true" ? !0 : e.tax_included === "false" ? !1 : void 0;
+			Te.parse({
+				taxRate: e.tax_rate === void 0 ? t.taxRate : Number(e.tax_rate),
+				taxType: e.tax_type ?? t.taxType,
+				taxIncluded: n
 			});
 		}
-		await this.settingsRepo.upsertMany(settings);
-		return { success: true };
+		return await this.settingsRepo.upsertMany(e), { success: !0 };
 	}
-	async getSetting(key, defaultValue = "") {
-		return this.settingsRepo.get(key, defaultValue);
+	async getSetting(e, t = "") {
+		return this.settingsRepo.get(e, t);
 	}
 	async getTaxSettings() {
 		return this.settingsRepo.getTaxSettings();
 	}
-	async updateTaxSettings(taxRate, taxType, taxIncluded) {
-		const validated = taxSettingsSchema.parse({
-			taxRate,
-			taxType,
-			taxIncluded
+	async updateTaxSettings(e, t, n) {
+		let r = Te.parse({
+			taxRate: e,
+			taxType: t,
+			taxIncluded: n
 		});
-		await this.settingsRepo.updateTaxSettings(validated.taxRate, validated.taxType, validated.taxIncluded);
-		return { success: true };
+		return await this.settingsRepo.updateTaxSettings(r.taxRate, r.taxType, r.taxIncluded), { success: !0 };
 	}
-};
-//#endregion
-//#region src/shared/validation.ts
-var MIN_LENGTH = 8;
-var UPPERCASE_RE = /[A-Z]/;
-var LOWERCASE_RE = /[a-z]/;
-var NUMBER_RE = /[0-9]/;
-var SPECIAL_RE = /[!@#$%^&*()_\-+=<>?/{}~|]/;
-var PASSWORD_ERROR = `La contraseña debe tener al menos ${MIN_LENGTH} caracteres, una mayúscula, un número y un carácter especial`;
-function validatePassword(password) {
-	if (password.length < MIN_LENGTH) return {
-		valid: false,
-		error: PASSWORD_ERROR
-	};
-	if (!UPPERCASE_RE.test(password)) return {
-		valid: false,
-		error: PASSWORD_ERROR
-	};
-	if (!LOWERCASE_RE.test(password)) return {
-		valid: false,
-		error: PASSWORD_ERROR
-	};
-	if (!NUMBER_RE.test(password)) return {
-		valid: false,
-		error: PASSWORD_ERROR
-	};
-	if (!SPECIAL_RE.test(password)) return {
-		valid: false,
-		error: PASSWORD_ERROR
-	};
-	return {
-		valid: true,
+}, et = 8, tt = /[A-Z]/, nt = /[a-z]/, rt = /[0-9]/, it = /[!@#$%^&*()_\-+=<>?/{}~|]/, at = `La contraseña debe tener al menos ${et} caracteres, una mayúscula, un número y un carácter especial`;
+function z(e) {
+	return e.length < et || !tt.test(e) || !nt.test(e) || !rt.test(e) || !it.test(e) ? {
+		valid: !1,
+		error: at
+	} : {
+		valid: !0,
 		error: ""
 	};
 }
 //#endregion
 //#region src/backend/services/UserService.ts
-var UserService = class {
+var ot = class {
 	userRepo;
 	auditLogRepo;
-	constructor(userRepo, auditLogRepo) {
-		this.userRepo = userRepo;
-		this.auditLogRepo = auditLogRepo;
+	constructor(e, t) {
+		this.userRepo = e, this.auditLogRepo = t;
 	}
 	async getAllUsers() {
 		try {
 			return await this.userRepo.findAll();
-		} catch (error) {
-			logger.error("Get all users error:", error);
-			throw new Error("Error al obtener usuarios");
+		} catch (e) {
+			throw D.error("Get all users error:", e), Error("Error al obtener usuarios");
 		}
 	}
-	async getUserById(id) {
+	async getUserById(e) {
 		try {
-			const user = await this.userRepo.findById(id);
-			if (!user) throw new NotFoundError("Usuario");
-			return user;
-		} catch (error) {
-			logger.error("Get user by ID error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Usuario");
-			throw error;
+			let t = await this.userRepo.findById(e);
+			if (!t) throw new k("Usuario");
+			return t;
+		} catch (e) {
+			throw D.error("Get user by ID error:", e), e.code === "P2025" ? new k("Usuario") : e;
 		}
 	}
-	async createUser(data, createdBy) {
+	async createUser(e, t) {
 		try {
-			if (await this.userRepo.exists(data.username)) throw new ConflictError(`El usuario '${data.username}' ya existe`);
-			const pwCheck = validatePassword(data.password);
-			if (!pwCheck.valid) throw new ValidationError(pwCheck.error);
-			const salt = await bcrypt.genSalt(10);
-			const hashedPassword = await bcrypt.hash(data.password, salt);
-			let security_answer_hash;
-			if (data.question && data.answer) {
-				const answerSalt = await bcrypt.genSalt(10);
-				security_answer_hash = await bcrypt.hash(data.answer.toLowerCase().trim(), answerSalt);
+			if (await this.userRepo.exists(e.username)) throw new j(`El usuario '${e.username}' ya existe`);
+			let n = z(e.password);
+			if (!n.valid) throw new A(n.error);
+			let r = await y.genSalt(10), i = await y.hash(e.password, r), a;
+			if (e.question && e.answer) {
+				let t = await y.genSalt(10);
+				a = await y.hash(e.answer.toLowerCase().trim(), t);
 			}
-			const user = await this.userRepo.create({
-				username: data.username,
-				password_hash: hashedPassword,
-				role: data.role,
-				security_question: data.question || null,
-				security_answer_hash: security_answer_hash || null
+			let o = await this.userRepo.create({
+				username: e.username,
+				password_hash: i,
+				role: e.role,
+				security_question: e.question || null,
+				security_answer_hash: a || null
 			});
-			await this.auditLogRepo.create({
-				userId: createdBy,
+			return await this.auditLogRepo.create({
+				userId: t,
 				action: "CREATE_USER",
 				entity: "users",
-				entity_id: user.id
-			});
-			return user;
-		} catch (error) {
-			logger.error("Create user error:", error);
-			if (error.code === "P2002") throw new ConflictError("El nombre de usuario ya está en uso");
-			throw error;
+				entity_id: o.id
+			}), o;
+		} catch (e) {
+			throw D.error("Create user error:", e), e.code === "P2002" ? new j("El nombre de usuario ya está en uso") : e;
 		}
 	}
-	async updateUser(id, data, updatedBy) {
+	async updateUser(e, t, n) {
 		try {
-			if (data.username) {
-				if (await this.userRepo.exists(data.username, id)) throw new ConflictError(`El usuario '${data.username}' ya existe`);
-			}
-			const user = await this.userRepo.update(id, data);
-			await this.auditLogRepo.create({
-				userId: updatedBy,
+			if (t.username && await this.userRepo.exists(t.username, e)) throw new j(`El usuario '${t.username}' ya existe`);
+			let r = await this.userRepo.update(e, t);
+			return await this.auditLogRepo.create({
+				userId: n,
 				action: "UPDATE_USER",
 				entity: "users",
-				entity_id: id
-			});
-			return user;
-		} catch (error) {
-			logger.error("Update user error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Usuario");
-			throw error;
+				entity_id: e
+			}), r;
+		} catch (e) {
+			throw D.error("Update user error:", e), e.code === "P2025" ? new k("Usuario") : e;
 		}
 	}
-	async deleteUser(id, deletedBy) {
+	async deleteUser(e, t) {
 		try {
-			if (!await this.userRepo.findById(id)) throw new NotFoundError("Usuario");
-			if (id === deletedBy) throw new BusinessRuleError("No puedes eliminar tu propio usuario");
-			await this.userRepo.delete(id);
-			await this.auditLogRepo.create({
-				userId: deletedBy,
+			if (!await this.userRepo.findById(e)) throw new k("Usuario");
+			if (e === t) throw new M("No puedes eliminar tu propio usuario");
+			return await this.userRepo.delete(e), await this.auditLogRepo.create({
+				userId: t,
 				action: "DELETE_USER",
 				entity: "users",
-				entity_id: id
-			});
-			return { success: true };
-		} catch (error) {
-			logger.error("Delete user error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Usuario");
-			throw error;
+				entity_id: e
+			}), { success: !0 };
+		} catch (e) {
+			throw D.error("Delete user error:", e), e.code === "P2025" ? new k("Usuario") : e;
 		}
 	}
-	async changePassword(userId, newPassword, changedBy) {
+	async changePassword(e, t, n) {
 		try {
-			const pwCheck = validatePassword(newPassword);
-			if (!pwCheck.valid) throw new ValidationError(pwCheck.error);
-			const salt = await bcrypt.genSalt(10);
-			const hashedPassword = await bcrypt.hash(newPassword, salt);
-			await this.userRepo.update(userId, { password_hash: hashedPassword });
-			await this.auditLogRepo.create({
-				userId: changedBy,
+			let r = z(t);
+			if (!r.valid) throw new A(r.error);
+			let i = await y.genSalt(10), a = await y.hash(t, i);
+			return await this.userRepo.update(e, { password_hash: a }), await this.auditLogRepo.create({
+				userId: n,
 				action: "CHANGE_PASSWORD",
 				entity: "users",
-				entity_id: userId
-			});
-			return { success: true };
-		} catch (error) {
-			logger.error("Change password error:", error);
-			if (error.code === "P2025") throw new NotFoundError("Usuario");
-			throw error;
+				entity_id: e
+			}), { success: !0 };
+		} catch (e) {
+			throw D.error("Change password error:", e), e.code === "P2025" ? new k("Usuario") : e;
 		}
 	}
-};
-//#endregion
-//#region src/backend/auth/rateLimiter.ts
-var MAX_ATTEMPTS = 5;
-var LOCKOUT_MS = 900 * 1e3;
-var store = /* @__PURE__ */ new Map();
-function getRecord(key) {
-	let record = store.get(key);
-	if (!record) {
-		record = {
-			count: 0,
-			firstAttempt: Date.now()
-		};
-		store.set(key, record);
-	}
-	return record;
+}, st = 5, ct = 900 * 1e3, lt = /* @__PURE__ */ new Map();
+function ut(e) {
+	let t = lt.get(e);
+	return t || (t = {
+		count: 0,
+		firstAttempt: Date.now()
+	}, lt.set(e, t)), t;
 }
-function checkRateLimit(key, policy = {}) {
-	const maxAttempts = policy.maxAttempts ?? MAX_ATTEMPTS;
-	const lockoutMs = policy.lockoutMs ?? LOCKOUT_MS;
-	const record = getRecord(key);
-	const elapsed = Date.now() - record.firstAttempt;
-	if (record.count >= maxAttempts) {
-		if (elapsed < lockoutMs) return {
-			allowed: false,
+function dt(e, t = {}) {
+	let n = t.maxAttempts ?? st, r = t.lockoutMs ?? ct, i = ut(e), a = Date.now() - i.firstAttempt;
+	if (i.count >= n) {
+		if (a < r) return {
+			allowed: !1,
 			remainingAttempts: 0,
-			locked: true,
-			lockoutRemainingMs: lockoutMs - elapsed
+			locked: !0,
+			lockoutRemainingMs: r - a
 		};
-		record.count = 0;
-		record.firstAttempt = Date.now();
+		i.count = 0, i.firstAttempt = Date.now();
 	}
 	return {
-		allowed: true,
-		remainingAttempts: maxAttempts - record.count,
-		locked: false,
+		allowed: !0,
+		remainingAttempts: n - i.count,
+		locked: !1,
 		lockoutRemainingMs: 0
 	};
 }
-function recordAttempt(key) {
-	const record = getRecord(key);
-	record.count += 1;
-	if (record.count === 1) record.firstAttempt = Date.now();
+function ft(e) {
+	let t = ut(e);
+	t.count += 1, t.count === 1 && (t.firstAttempt = Date.now());
 }
-function recordFailure(key) {
-	recordAttempt(key);
+function pt(e) {
+	ft(e);
 }
-function resetRateLimit(key) {
-	store.delete(key);
+function mt(e) {
+	lt.delete(e);
 }
 //#endregion
 //#region src/backend/services/AuthService.ts
-var recoveryTokens = /* @__PURE__ */ new Map();
-var RECOVERY_PROMPT = "Ingresa la respuesta de seguridad que configuraste para tu cuenta.";
-var RECOVERY_FAILURE = "No se pudo verificar la respuesta";
-var RECOVERY_LOCKED = "No se pudo continuar con la recuperación";
-var RECOVERY_RATE_LIMIT = {
+var ht = /* @__PURE__ */ new Map(), gt = "Ingresa la respuesta de seguridad que configuraste para tu cuenta.", _t = "No se pudo verificar la respuesta", vt = "No se pudo continuar con la recuperación", yt = {
 	maxAttempts: 5,
 	lockoutMs: 60 * 1e3
-};
-var dummySecurityAnswerHash = bcrypt.hash(crypto.randomUUID(), 10);
-var getRecoveryRateLimitKey = (username) => `recovery:${typeof username === "string" ? username.trim().toLowerCase() : ""}`;
-var AuthService = class {
+}, bt = y.hash(b.randomUUID(), 10), xt = (e) => `recovery:${typeof e == "string" ? e.trim().toLowerCase() : ""}`, St = class {
 	userRepo;
-	constructor(userRepo) {
-		this.userRepo = userRepo;
+	constructor(e) {
+		this.userRepo = e;
 	}
-	async getSecurityQuestion(username) {
-		const rateLimitKey = getRecoveryRateLimitKey(username);
-		if (!checkRateLimit(rateLimitKey, RECOVERY_RATE_LIMIT).allowed) return {
-			success: false,
-			error: RECOVERY_LOCKED
-		};
-		recordAttempt(rateLimitKey);
-		return {
-			success: true,
-			question: RECOVERY_PROMPT
+	async getSecurityQuestion(e) {
+		let t = xt(e);
+		return dt(t, yt).allowed ? (ft(t), {
+			success: !0,
+			question: gt
+		}) : {
+			success: !1,
+			error: vt
 		};
 	}
-	async verifySecurityAnswer(username, answer) {
-		const rateLimitKey = getRecoveryRateLimitKey(username);
-		if (!checkRateLimit(rateLimitKey, RECOVERY_RATE_LIMIT).allowed) return {
-			success: false,
-			error: RECOVERY_FAILURE
+	async verifySecurityAnswer(e, t) {
+		let n = xt(e);
+		if (!dt(n, yt).allowed) return {
+			success: !1,
+			error: _t
 		};
-		recordAttempt(rateLimitKey);
+		ft(n);
 		try {
-			const lookupUsername = typeof username === "string" ? username : "";
-			const user = await this.userRepo.findByUsername(lookupUsername);
-			const answerHash = user?.security_answer_hash ?? await dummySecurityAnswerHash;
-			const isMatch = await bcrypt.compare(String(answer ?? "").toLowerCase().trim(), answerHash);
-			if (!user?.security_answer_hash || !isMatch) return {
-				success: false,
-				error: RECOVERY_FAILURE
+			let r = typeof e == "string" ? e : "", i = await this.userRepo.findByUsername(r), a = i?.security_answer_hash ?? await bt, o = await y.compare(String(t ?? "").toLowerCase().trim(), a);
+			if (!i?.security_answer_hash || !o) return {
+				success: !1,
+				error: _t
 			};
-			resetRateLimit(rateLimitKey);
-			const token = crypto.randomUUID();
-			recoveryTokens.set(token, {
-				username,
+			mt(n);
+			let s = b.randomUUID();
+			return ht.set(s, {
+				username: e,
 				expiresAt: Date.now() + 600 * 1e3
-			});
-			return {
-				success: true,
-				token
+			}), {
+				success: !0,
+				token: s
 			};
-		} catch (error) {
-			logger.error({ err: error }, "Verify security answer error");
-			return {
-				success: false,
+		} catch (e) {
+			return D.error({ err: e }, "Verify security answer error"), {
+				success: !1,
 				error: "Error interno del servidor"
 			};
 		}
 	}
-	async resetPassword(token, newPassword) {
-		const session = recoveryTokens.get(token);
-		if (!session || session.expiresAt < Date.now()) {
-			recoveryTokens.delete(token);
-			return {
-				success: false,
-				error: "Token inválido o expirado"
-			};
-		}
-		const pwCheck = validatePassword(newPassword);
-		if (!pwCheck.valid) return {
-			success: false,
-			error: pwCheck.error
+	async resetPassword(e, t) {
+		let n = ht.get(e);
+		if (!n || n.expiresAt < Date.now()) return ht.delete(e), {
+			success: !1,
+			error: "Token inválido o expirado"
+		};
+		let r = z(t);
+		if (!r.valid) return {
+			success: !1,
+			error: r.error
 		};
 		try {
-			const salt = await bcrypt.genSalt(10);
-			const hashedPassword = await bcrypt.hash(newPassword, salt);
-			await this.userRepo.updateByUsername(session.username, { password_hash: hashedPassword });
-			recoveryTokens.delete(token);
-			return { success: true };
-		} catch (error) {
-			logger.error({ err: error }, "Reset password error");
-			return {
-				success: false,
+			let r = await y.genSalt(10), i = await y.hash(t, r);
+			return await this.userRepo.updateByUsername(n.username, { password_hash: i }), ht.delete(e), { success: !0 };
+		} catch (e) {
+			return D.error({ err: e }, "Reset password error"), {
+				success: !1,
 				error: "Error interno del servidor"
 			};
 		}
 	}
-	async setSecurityQuestion(userId, question, answer) {
+	async setSecurityQuestion(e, t, n) {
 		try {
-			const salt = await bcrypt.genSalt(10);
-			const hashedAnswer = await bcrypt.hash(answer.toLowerCase().trim(), salt);
-			await this.userRepo.update(userId, {
-				security_question: question,
-				security_answer_hash: hashedAnswer
-			});
-			return { success: true };
-		} catch (error) {
-			logger.error({ err: error }, "Set security question error");
-			return {
-				success: false,
+			let r = await y.genSalt(10), i = await y.hash(n.toLowerCase().trim(), r);
+			return await this.userRepo.update(e, {
+				security_question: t,
+				security_answer_hash: i
+			}), { success: !0 };
+		} catch (e) {
+			return D.error({ err: e }, "Set security question error"), {
+				success: !1,
 				error: "Error interno del servidor"
 			};
 		}
 	}
-	async login(username, password) {
-		const rateCheck = checkRateLimit(username);
-		if (!rateCheck.allowed) {
-			const minutes = Math.ceil(rateCheck.lockoutRemainingMs / 6e4);
+	async login(e, t) {
+		let n = dt(e);
+		if (!n.allowed) {
+			let e = Math.ceil(n.lockoutRemainingMs / 6e4);
 			return {
-				success: false,
-				error: `Demasiados intentos. Bloqueado por ${minutes} minuto${minutes > 1 ? "s" : ""}`,
+				success: !1,
+				error: `Demasiados intentos. Bloqueado por ${e} minuto${e > 1 ? "s" : ""}`,
 				remainingAttempts: 0,
-				locked: true,
-				lockoutRemainingMs: rateCheck.lockoutRemainingMs
+				locked: !0,
+				lockoutRemainingMs: n.lockoutRemainingMs
 			};
 		}
 		try {
-			const user = await this.userRepo.findByUsername(username);
-			if (!user) {
-				recordFailure(username);
-				return {
-					success: false,
-					error: "Usuario no encontrado",
-					remainingAttempts: rateCheck.remainingAttempts - 1
-				};
-			}
-			if (!await bcrypt.compare(password, user.password_hash)) {
-				recordFailure(username);
-				const remaining = rateCheck.remainingAttempts - 1;
-				return {
-					success: false,
-					error: remaining > 0 ? `Contraseña incorrecta. Intentos restantes: ${remaining}` : "Contraseña incorrecta",
-					remainingAttempts: remaining
-				};
-			}
-			resetRateLimit(username);
-			const { password_hash: _, ...userWithoutPassword } = user;
-			return {
-				success: true,
-				user: userWithoutPassword
+			let r = await this.userRepo.findByUsername(e);
+			if (!r) return pt(e), {
+				success: !1,
+				error: "Usuario no encontrado",
+				remainingAttempts: n.remainingAttempts - 1
 			};
-		} catch (error) {
-			logger.error({ err: error }, "Login error");
-			if (error.code === "P2025") {
-				recordFailure(username);
+			if (!await y.compare(t, r.password_hash)) {
+				pt(e);
+				let t = n.remainingAttempts - 1;
 				return {
-					success: false,
-					error: "Usuario no encontrado",
-					remainingAttempts: 0
+					success: !1,
+					error: t > 0 ? `Contraseña incorrecta. Intentos restantes: ${t}` : "Contraseña incorrecta",
+					remainingAttempts: t
 				};
 			}
+			mt(e);
+			let { password_hash: i, ...a } = r;
 			return {
-				success: false,
+				success: !0,
+				user: a
+			};
+		} catch (t) {
+			return D.error({ err: t }, "Login error"), t.code === "P2025" ? (pt(e), {
+				success: !1,
+				error: "Usuario no encontrado",
+				remainingAttempts: 0
+			}) : {
+				success: !1,
 				error: "Error interno del servidor"
 			};
 		}
 	}
-	async registerInitialAdmin(userData) {
+	async registerInitialAdmin(e) {
 		try {
-			const pwCheck = validatePassword(userData.password);
-			if (!pwCheck.valid) return {
-				success: false,
-				error: pwCheck.error
+			let t = z(e.password);
+			if (!t.valid) return {
+				success: !1,
+				error: t.error
 			};
-			const user = await this.userRepo.createInitial(await this.prepareUserData(userData));
-			if (!user) return {
-				success: false,
+			let n = await this.userRepo.createInitial(await this.prepareUserData(e));
+			return n ? this.registrationSuccess(n) : {
+				success: !1,
 				error: "La configuración inicial ya fue completada"
 			};
-			return this.registrationSuccess(user);
-		} catch (error) {
-			logger.error({ err: error }, "Initial admin registration error");
-			if (error.code === "P2002") return {
-				success: false,
+		} catch (e) {
+			return D.error({ err: e }, "Initial admin registration error"), e.code === "P2002" ? {
+				success: !1,
 				error: "El nombre de usuario ya está en uso"
-			};
-			return {
-				success: false,
+			} : {
+				success: !1,
 				error: "Error interno del servidor"
 			};
 		}
 	}
-	async prepareUserData(userData) {
-		const salt = await bcrypt.genSalt(10);
-		const hashedPassword = await bcrypt.hash(userData.password, salt);
-		let security_answer_hash;
-		if (userData.security_question && userData.security_answer) {
-			const answerSalt = await bcrypt.genSalt(10);
-			security_answer_hash = await bcrypt.hash(userData.security_answer.toLowerCase().trim(), answerSalt);
+	async prepareUserData(e) {
+		let t = await y.genSalt(10), n = await y.hash(e.password, t), r;
+		if (e.security_question && e.security_answer) {
+			let t = await y.genSalt(10);
+			r = await y.hash(e.security_answer.toLowerCase().trim(), t);
 		}
 		return {
-			username: userData.username,
-			password_hash: hashedPassword,
-			role: userData.role,
-			security_question: userData.security_question || null,
-			security_answer_hash: security_answer_hash || null
+			username: e.username,
+			password_hash: n,
+			role: e.role,
+			security_question: e.security_question || null,
+			security_answer_hash: r || null
 		};
 	}
-	registrationSuccess(user) {
+	registrationSuccess(e) {
 		return {
-			success: true,
+			success: !0,
 			user: {
-				id: user.id,
-				username: user.username,
-				role: user.role,
-				created_at: user.created_at,
-				updated_at: user.updated_at
+				id: e.id,
+				username: e.username,
+				role: e.role,
+				created_at: e.created_at,
+				updated_at: e.updated_at
 			}
 		};
 	}
-	async register(userData) {
+	async register(e) {
 		try {
-			if (await this.userRepo.exists(userData.username)) return {
-				success: false,
-				error: `El usuario '${userData.username}' ya existe`
+			if (await this.userRepo.exists(e.username)) return {
+				success: !1,
+				error: `El usuario '${e.username}' ya existe`
 			};
-			const pwCheck = validatePassword(userData.password);
-			if (!pwCheck.valid) return {
-				success: false,
-				error: pwCheck.error
+			let t = z(e.password);
+			if (!t.valid) return {
+				success: !1,
+				error: t.error
 			};
-			const user = await this.userRepo.create(await this.prepareUserData(userData));
-			return this.registrationSuccess(user);
-		} catch (error) {
-			logger.error({ err: error }, "Register error");
-			if (error.code === "P2002") return {
-				success: false,
+			let n = await this.userRepo.create(await this.prepareUserData(e));
+			return this.registrationSuccess(n);
+		} catch (e) {
+			return D.error({ err: e }, "Register error"), e.code === "P2002" ? {
+				success: !1,
 				error: "El nombre de usuario ya está en uso"
-			};
-			return {
-				success: false,
-				error: "Error interno del servidor: " + (error.message || String(error))
+			} : {
+				success: !1,
+				error: "Error interno del servidor: " + (e.message || String(e))
 			};
 		}
 	}
-	async changePassword(userId, oldPassword, newPassword) {
+	async changePassword(e, t, n) {
 		try {
-			const user = await this.userRepo.findByIdWithPassword(userId);
-			if (!user) return {
-				success: false,
+			let r = await this.userRepo.findByIdWithPassword(e);
+			if (!r) return {
+				success: !1,
 				error: "Usuario no encontrado"
 			};
-			if (!await bcrypt.compare(oldPassword, user.password_hash)) return {
-				success: false,
+			if (!await y.compare(t, r.password_hash)) return {
+				success: !1,
 				error: "Contraseña actual incorrecta"
 			};
-			const pwCheck = validatePassword(newPassword);
-			if (!pwCheck.valid) return {
-				success: false,
-				error: pwCheck.error
+			let i = z(n);
+			if (!i.valid) return {
+				success: !1,
+				error: i.error
 			};
-			const salt = await bcrypt.genSalt(10);
-			const hashedPassword = await bcrypt.hash(newPassword, salt);
-			await this.userRepo.update(userId, { password_hash: hashedPassword });
-			return { success: true };
-		} catch (error) {
-			logger.error({ err: error }, "Change password error");
-			return {
-				success: false,
+			let a = await y.genSalt(10), o = await y.hash(n, a);
+			return await this.userRepo.update(e, { password_hash: o }), { success: !0 };
+		} catch (e) {
+			return D.error({ err: e }, "Change password error"), {
+				success: !1,
 				error: "Error interno del servidor"
 			};
 		}
 	}
-};
-//#endregion
-//#region src/backend/services/CategoryService.ts
-var CategoryService = class {
+}, Ct = class {
 	categoryRepo;
 	auditLogRepo;
-	constructor(categoryRepo, auditLogRepo) {
-		this.categoryRepo = categoryRepo;
-		this.auditLogRepo = auditLogRepo;
+	constructor(e, t) {
+		this.categoryRepo = e, this.auditLogRepo = t;
 	}
-	async getAllCategories(search) {
-		return await this.categoryRepo.findAll(search);
+	async getAllCategories(e) {
+		return await this.categoryRepo.findAll(e);
 	}
-	async getCategoryById(id) {
-		return await findOrThrow(() => this.categoryRepo.findById(id), "Categoría", id);
+	async getCategoryById(e) {
+		return await R(() => this.categoryRepo.findById(e), "Categoría", e);
 	}
-	async createCategory(data, createdBy) {
-		if (await this.categoryRepo.findByName(data.name)) throw new ConflictError(`La categoría "${data.name}" ya existe.`);
-		const category = await this.categoryRepo.create(data);
-		await this.auditLogRepo.create({
-			userId: createdBy,
+	async createCategory(e, t) {
+		if (await this.categoryRepo.findByName(e.name)) throw new j(`La categoría "${e.name}" ya existe.`);
+		let n = await this.categoryRepo.create(e);
+		return await this.auditLogRepo.create({
+			userId: t,
 			action: "CREATE_CATEGORY",
 			entity: "categories",
-			entity_id: category.id
-		});
-		return category;
+			entity_id: n.id
+		}), n;
 	}
-	async updateCategory(id, data, updatedBy) {
-		await findOrThrow(() => this.categoryRepo.findById(id), "Categoría", id);
-		const duplicate = await this.categoryRepo.findByName(data.name);
-		if (duplicate && duplicate.id !== id) throw new ConflictError(`La categoría "${data.name}" ya existe.`);
-		const category = await this.categoryRepo.update(id, data);
-		await this.auditLogRepo.create({
-			userId: updatedBy,
+	async updateCategory(e, t, n) {
+		await R(() => this.categoryRepo.findById(e), "Categoría", e);
+		let r = await this.categoryRepo.findByName(t.name);
+		if (r && r.id !== e) throw new j(`La categoría "${t.name}" ya existe.`);
+		let i = await this.categoryRepo.update(e, t);
+		return await this.auditLogRepo.create({
+			userId: n,
 			action: "UPDATE_CATEGORY",
 			entity: "categories",
-			entity_id: id
-		});
-		return category;
+			entity_id: e
+		}), i;
 	}
-	async deleteCategory(id, deletedBy) {
-		await findOrThrow(() => this.categoryRepo.findById(id), "Categoría", id);
-		const productCount = await this.categoryRepo.getProductCount(id);
-		if (productCount > 0) throw new BusinessRuleError(`No se puede eliminar la categoría porque tiene ${productCount} producto(s) asociado(s).`);
-		await this.categoryRepo.delete(id);
-		await this.auditLogRepo.create({
-			userId: deletedBy,
+	async deleteCategory(e, t) {
+		await R(() => this.categoryRepo.findById(e), "Categoría", e);
+		let n = await this.categoryRepo.getProductCount(e);
+		if (n > 0) throw new M(`No se puede eliminar la categoría porque tiene ${n} producto(s) asociado(s).`);
+		return await this.categoryRepo.delete(e), await this.auditLogRepo.create({
+			userId: t,
 			action: "DELETE_CATEGORY",
 			entity: "categories",
-			entity_id: id
-		});
-		return { success: true };
+			entity_id: e
+		}), { success: !0 };
 	}
-};
-//#endregion
-//#region src/backend/services/BackupService.ts
-var BackupService = class {
+}, wt = class {
 	adapter;
-	constructor(adapter) {
-		this.adapter = adapter;
+	constructor(e) {
+		this.adapter = e;
 	}
-	async createBackup(label) {
-		return this.adapter.createBackup(label);
+	async createBackup(e) {
+		return this.adapter.createBackup(e);
 	}
 	async listBackups() {
 		return this.adapter.listBackups();
 	}
-	async restoreBackup(backupPath) {
-		return this.adapter.restoreBackup(backupPath);
+	async restoreBackup(e) {
+		return this.adapter.restoreBackup(e);
 	}
-	async deleteBackup(backupPath) {
-		return this.adapter.deleteBackup(backupPath);
+	async deleteBackup(e) {
+		return this.adapter.deleteBackup(e);
 	}
 	async createScheduledBackup() {
 		return this.adapter.createScheduledBackup();
 	}
-	async cleanupOldBackups(keep) {
-		return this.adapter.cleanupOldBackups(keep);
+	async cleanupOldBackups(e) {
+		return this.adapter.cleanupOldBackups(e);
 	}
-};
-//#endregion
-//#region src/backend/services/DashboardService.ts
-var CACHE_KEY_STATS = "dashboard:stats";
-var DashboardService = class {
+}, Tt = "dashboard:stats", Et = class {
 	repo;
 	cache;
-	constructor(repo, cache) {
-		this.repo = repo;
-		this.cache = cache;
+	constructor(e, t) {
+		this.repo = e, this.cache = t;
 	}
-	async getStats(startDate, endDate) {
-		if (startDate || endDate) return this.repo.getStats(startDate, endDate);
-		return this.cache.getOrSet(CACHE_KEY_STATS, () => this.repo.getStats());
+	async getStats(e, t) {
+		return e || t ? this.repo.getStats(e, t) : this.cache.getOrSet(Tt, () => this.repo.getStats());
 	}
-	async getWeeklySales(days) {
-		return this.repo.getWeeklySales(days);
+	async getWeeklySales(e) {
+		return this.repo.getWeeklySales(e);
 	}
-	async getLowStockProducts(limit) {
-		return this.repo.getLowStockProducts(limit);
+	async getLowStockProducts(e) {
+		return this.repo.getLowStockProducts(e);
 	}
-	async getSalesByPaymentMethod(startDate, endDate) {
-		return this.repo.getSalesByPaymentMethod(startDate, endDate);
+	async getSalesByPaymentMethod(e, t) {
+		return this.repo.getSalesByPaymentMethod(e, t);
 	}
-	async getTopProducts(limit, startDate, endDate) {
-		return this.repo.getTopProducts(limit, startDate, endDate);
+	async getTopProducts(e, t, n) {
+		return this.repo.getTopProducts(e, t, n);
 	}
-	async getTopClients(limit, startDate, endDate) {
-		return this.repo.getTopClients(limit, startDate, endDate);
+	async getTopClients(e, t, n) {
+		return this.repo.getTopClients(e, t, n);
 	}
-	async getSalesByHour(startDate, endDate) {
-		return this.repo.getSalesByHour(startDate, endDate);
+	async getSalesByHour(e, t) {
+		return this.repo.getSalesByHour(e, t);
 	}
-	async getCashRegisterSummary(startDate, endDate) {
-		return this.repo.getCashRegisterSummary(startDate, endDate);
+	async getCashRegisterSummary(e, t) {
+		return this.repo.getCashRegisterSummary(e, t);
 	}
 	async getInventoryMetrics() {
 		return this.repo.getInventoryMetrics();
@@ -3822,30 +3538,23 @@ var DashboardService = class {
 	invalidateCache() {
 		this.cache.invalidate();
 	}
-};
-//#endregion
-//#region src/backend/services/CacheService.ts
-var CacheService = class {
+}, Dt = class {
 	cache = /* @__PURE__ */ new Map();
 	defaultTTL;
-	constructor(defaultTTL = 3e4) {
-		this.defaultTTL = defaultTTL;
+	constructor(e = 3e4) {
+		this.defaultTTL = e;
 	}
-	async getOrSet(key, fn, ttl) {
-		const now = Date.now();
-		const effectiveTTL = ttl ?? this.defaultTTL;
-		const entry = this.cache.get(key);
-		if (entry && now - entry.timestamp < effectiveTTL) return entry.data;
-		const data = await fn();
-		this.cache.set(key, {
-			data,
-			timestamp: now
-		});
-		return data;
+	async getOrSet(e, t, n) {
+		let r = Date.now(), i = n ?? this.defaultTTL, a = this.cache.get(e);
+		if (a && r - a.timestamp < i) return a.data;
+		let o = await t();
+		return this.cache.set(e, {
+			data: o,
+			timestamp: r
+		}), o;
 	}
-	invalidate(key) {
-		if (key) this.cache.delete(key);
-		else this.cache.clear();
+	invalidate(e) {
+		e ? this.cache.delete(e) : this.cache.clear();
 	}
 	clear() {
 		this.cache.clear();
@@ -3853,10 +3562,7 @@ var CacheService = class {
 	get size() {
 		return this.cache.size;
 	}
-};
-//#endregion
-//#region src/backend/services/ReportService.ts
-var ReportService = class {
+}, Ot = class {
 	pdfGenerator;
 	excelGenerator;
 	dashboardService;
@@ -3864,171 +3570,189 @@ var ReportService = class {
 	productService;
 	cashRegisterService;
 	settingsService;
-	constructor(pdfGenerator, excelGenerator, dashboardService, saleService, productService, cashRegisterService, settingsService) {
-		this.pdfGenerator = pdfGenerator;
-		this.excelGenerator = excelGenerator;
-		this.dashboardService = dashboardService;
-		this.saleService = saleService;
-		this.productService = productService;
-		this.cashRegisterService = cashRegisterService;
-		this.settingsService = settingsService;
+	purchaseService;
+	supplierService;
+	constructor(e, t, n, r, i, a, o, s, c) {
+		this.pdfGenerator = e, this.excelGenerator = t, this.dashboardService = n, this.saleService = r, this.productService = i, this.cashRegisterService = a, this.settingsService = o, this.purchaseService = s, this.supplierService = c;
 	}
-	async generateReport(request) {
-		const generator = request.format === "pdf" ? this.pdfGenerator : this.excelGenerator;
-		const title = request.title ?? this.getDefaultTitle(request.type);
-		switch (request.type) {
-			case "daily_sales": return this.generateSalesReport(generator, request, title, true);
-			case "sales_summary": return this.generateSalesReport(generator, request, title, false);
-			case "profit_summary": return this.generateProfitReport(generator, request, title);
-			case "inventory": return this.generateInventoryReport(generator, false, title);
-			case "low_stock": return this.generateInventoryReport(generator, true, title);
-			case "top_products": return this.generateTopProductsReport(generator, request, title);
-			case "sale_receipt": return this.generateSaleReceipt(request);
-			case "cash_close": return this.generateCashCloseReport(generator, request, title);
+	async generateReport(e) {
+		let t = e.format === "pdf" ? this.pdfGenerator : this.excelGenerator, n = e.title ?? this.getDefaultTitle(e.type);
+		switch (e.type) {
+			case "daily_sales": return this.generateSalesReport(t, e, n, !0);
+			case "sales_summary": return this.generateSalesReport(t, e, n, !1);
+			case "profit_summary": return this.generateProfitReport(t, e, n);
+			case "inventory": return this.generateInventoryReport(t, !1, n);
+			case "low_stock": return this.generateInventoryReport(t, !0, n);
+			case "top_products": return this.generateTopProductsReport(t, e, n);
+			case "sale_receipt": return this.generateSaleReceipt(e);
+			case "cash_close": return this.generateCashCloseReport(t, e, n);
+			case "purchase_invoice": return this.generatePurchaseInvoice(e);
+			case "payment_receipt": return this.generatePaymentReceipt(e);
 		}
 	}
-	async generateSalesReport(generator, request, title, showTable = true) {
-		const sales = await this.saleService.getAllSales(request.startDate, request.endDate);
-		const stats = await this.saleService.getSalesStats(request.startDate, request.endDate);
-		const paymentBreakdown = await this.dashboardService.getSalesByPaymentMethod(request.startDate, request.endDate);
-		const cash = paymentBreakdown.find((p) => p.payment_method === "CASH");
-		const card = paymentBreakdown.find((p) => p.payment_method === "CARD");
-		const totals = {
-			totalSales: stats.totalSales,
-			totalRevenue: stats.totalRevenue,
-			averageSale: stats.averageSale,
-			cashSales: cash?._count?.id ?? 0,
-			cashRevenue: cash?._sum?.total ?? 0,
-			cardSales: card?._count?.id ?? 0,
-			cardRevenue: card?._sum?.total ?? 0
+	async generatePurchaseInvoice(e) {
+		if (!this.purchaseService) throw new A("Servicio de compras no disponible");
+		if (!e.purchaseId) throw new A("Se requiere purchaseId para generar la factura de compra");
+		let t = await this.purchaseService.getPurchaseInvoiceData(e.purchaseId), n = await this.settingsService.getSettings(), r = {
+			...t,
+			businessName: n.business_name || "INVENTARIO-POS",
+			businessAddress: n.business_address || void 0,
+			businessPhone: n.business_phone || void 0,
+			businessTaxId: n.business_tax_id || void 0
 		};
-		const rows = sales.map((s) => {
-			const date = s.created_at instanceof Date ? s.created_at : new Date(s.created_at);
-			const saleWithCount = s;
+		return this.pdfGenerator.generatePurchaseInvoice(r);
+	}
+	async generatePaymentReceipt(e) {
+		if (!this.supplierService) throw new A("Servicio de proveedores no disponible");
+		if (!e.paymentIds?.length) throw new A("Se requieren paymentIds para generar el recibo de pago");
+		let t = await this.supplierService.getPaymentsByIds(e.paymentIds);
+		if (t.length === 0) throw new A("No se encontraron los pagos indicados");
+		let n = await this.settingsService.getSettings(), r = t[0], i = await this.supplierService.getSupplierRemainingDebt(r.supplier_id), a = {
+			businessName: n.business_name || "INVENTARIO-POS",
+			supplierName: r.supplier?.name ?? `Proveedor #${r.supplier_id}`,
+			supplierRuc: r.supplier?.ruc ?? null,
+			date: /* @__PURE__ */ new Date(),
+			allocations: t.map((e) => ({
+				paymentId: e.id,
+				purchaseId: e.purchase_id ?? 0,
+				purchaseDate: e.purchase?.created_at ?? e.created_at,
+				amount: Number(e.amount),
+				note: e.note
+			})),
+			totalPaid: t.reduce((e, t) => e + Number(t.amount), 0),
+			remainingDebt: i
+		};
+		return this.pdfGenerator.generatePaymentReceipt(a);
+	}
+	async generateSalesReport(e, t, n, r = !0) {
+		let i = await this.saleService.getAllSales(t.startDate, t.endDate), a = await this.saleService.getSalesStats(t.startDate, t.endDate), o = await this.dashboardService.getSalesByPaymentMethod(t.startDate, t.endDate), s = o.find((e) => e.payment_method === "CASH"), c = o.find((e) => e.payment_method === "CARD"), l = {
+			totalSales: a.totalSales,
+			totalRevenue: a.totalRevenue,
+			averageSale: a.averageSale,
+			cashSales: s?._count?.id ?? 0,
+			cashRevenue: s?._sum?.total ?? 0,
+			cardSales: c?._count?.id ?? 0,
+			cardRevenue: c?._sum?.total ?? 0
+		}, u = i.map((e) => {
+			let t = e.created_at instanceof Date ? e.created_at : new Date(e.created_at), n = (e.items || []).map((e) => ({
+				productName: e.product?.name ?? "Producto",
+				quantity: e.quantity,
+				unitPrice: Number(e.unit_price),
+				totalPrice: Number(e.unit_price) * e.quantity
+			}));
 			return {
-				date: date.toLocaleDateString("es-PE"),
-				invoiceNumber: s.id,
-				client: s.client?.name ?? "N/A",
-				itemsCount: saleWithCount._count?.items ?? 0,
-				subtotal: Number(s.subtotal),
-				tax: Number(s.tax_amount),
-				total: Number(s.total),
-				paymentMethod: s.payment_method ?? "N/A"
+				date: t.toLocaleDateString("es-PE"),
+				invoiceNumber: e.id,
+				client: e.client?.name ?? "N/A",
+				clientDni: e.client?.dni ?? "",
+				itemsCount: n.length,
+				items: n,
+				subtotal: Number(e.subtotal),
+				tax: Number(e.tax_amount),
+				total: Number(e.total),
+				paymentMethod: e.payment_method ?? "N/A"
 			};
 		});
-		return generator.generateSalesReport(rows, totals, title, showTable);
+		return e.generateSalesReport(u, l, n, r);
 	}
-	async generateProfitReport(generator, request, title) {
-		const stats = await this.dashboardService.getStats(request.startDate, request.endDate);
-		const totals = {
-			totalSales: stats.totalSales,
-			totalRevenue: stats.totalRevenue,
-			averageSale: stats.averageSale
-		};
-		const rows = [{
-			date: `${request.startDate?.toLocaleDateString("es-PE") ?? "Inicio"} - ${request.endDate?.toLocaleDateString("es-PE") ?? "Hoy"}`,
+	async generateProfitReport(e, t, n) {
+		let r = await this.dashboardService.getStats(t.startDate, t.endDate), i = {
+			totalSales: r.totalSales,
+			totalRevenue: r.totalRevenue,
+			averageSale: r.averageSale
+		}, a = [{
+			date: `${t.startDate?.toLocaleDateString("es-PE") ?? "Inicio"} - ${t.endDate?.toLocaleDateString("es-PE") ?? "Hoy"}`,
 			invoiceNumber: 0,
 			client: "-",
+			clientDni: "",
 			itemsCount: 0,
+			items: [],
 			subtotal: 0,
 			tax: 0,
-			total: stats.totalRevenue,
+			total: r.totalRevenue,
 			paymentMethod: "-"
 		}];
-		return generator.generateSalesReport(rows, totals, title);
+		return e.generateSalesReport(a, i, n);
 	}
-	async generateInventoryReport(generator, lowStockOnly, title) {
-		const products = await this.productService.getAllProducts();
-		const metrics = await this.dashboardService.getInventoryMetrics();
-		const rows = (lowStockOnly ? products.filter((p) => p.stock <= (p.min_stock ?? 5) || p.stock === 0) : products).map((p) => ({
-			sku: p.sku,
-			name: p.name,
-			category: p.category?.name ?? "Sin categoría",
-			stock: p.stock,
-			minStock: p.min_stock,
-			purchasePrice: Number(p.price_purchase),
-			salePrice: Number(p.price_sale),
-			status: p.stock === 0 ? "out" : p.min_stock !== null && p.stock <= p.min_stock ? "low" : "ok"
+	async generateInventoryReport(e, t, n) {
+		let r = await this.productService.getAllProducts(), i = await this.dashboardService.getInventoryMetrics(), a = (t ? r.filter((e) => e.stock <= (e.min_stock ?? 5) || e.stock === 0) : r).map((e) => ({
+			sku: e.sku,
+			name: e.name,
+			category: e.category?.name ?? "Sin categoría",
+			stock: e.stock,
+			minStock: e.min_stock,
+			purchasePrice: Number(e.price_purchase),
+			salePrice: Number(e.price_sale),
+			status: e.stock === 0 ? "out" : e.min_stock !== null && e.stock <= e.min_stock ? "low" : "ok"
 		}));
-		return generator.generateInventoryReport(rows, metrics, title);
+		return e.generateInventoryReport(a, i, n);
 	}
-	async generateTopProductsReport(generator, request, title) {
-		const topProducts = await this.dashboardService.getTopProducts(50, request.startDate, request.endDate);
-		const metrics = await this.dashboardService.getInventoryMetrics();
-		const rows = topProducts.map((p) => ({
-			sku: p.product_sku,
-			name: p.product_name,
-			category: p.category,
-			stock: p.total_quantity,
+	async generateTopProductsReport(e, t, n) {
+		let r = await this.dashboardService.getTopProducts(50, t.startDate, t.endDate), i = await this.dashboardService.getInventoryMetrics(), a = r.map((e) => ({
+			sku: e.product_sku,
+			name: e.product_name,
+			category: e.category,
+			stock: e.total_quantity,
 			minStock: null,
 			purchasePrice: 0,
-			salePrice: p.avg_price,
+			salePrice: e.avg_price,
 			status: "ok"
 		}));
-		return generator.generateInventoryReport(rows, metrics, title);
+		return e.generateInventoryReport(a, i, n);
 	}
-	async generateSaleReceipt(request) {
-		if (!request.saleId) throw new Error("Se requiere saleId para generar un comprobante");
-		const sale = await this.saleService.getSaleDetails(request.saleId);
-		const settings = await this.settingsService.getSettings();
-		const items = (sale.items || []).map((item) => ({
-			quantity: item.quantity,
-			productName: item.product?.name ?? "Producto",
-			unitPrice: Number(item.unit_price),
-			totalPrice: Number(item.unit_price) * item.quantity,
-			discountName: item.discount_name ?? null,
-			discountAmount: item.discount_amount != null ? Number(item.discount_amount) : null,
-			finalPrice: item.final_unit_price != null ? Number(item.final_unit_price) * item.quantity : null
-		}));
-		const taxSettings = await this.settingsService.getTaxSettings();
-		const receiptData = {
-			saleId: sale.id,
-			businessName: settings.business_name || "INVENTARIO-POS",
-			businessAddress: settings.business_address || "",
-			businessPhone: settings.business_phone || "",
-			businessTaxId: settings.business_tax_id || "",
-			ticketFooter: settings.ticket_footer || "Gracias por su compra",
-			logoBase64: settings.business_logo || void 0,
-			clientName: sale.client?.name ?? "Cliente General",
-			clientDni: sale.client?.dni ?? "",
-			clientTaxId: sale.client?.tax_id ?? null,
-			createdAt: sale.created_at,
-			paymentMethod: sale.payment_method ?? "CASH",
-			items,
-			subtotal: Number(sale.subtotal),
-			discountTotal: sale.discount_total != null ? Number(sale.discount_total) : void 0,
-			taxAmount: Number(sale.tax_amount),
-			taxType: taxSettings.taxType || "iva",
-			taxRate: taxSettings.taxRate || 0,
-			total: Number(sale.total)
+	async generateSaleReceipt(e) {
+		if (!e.saleId) throw new A("Se requiere saleId para generar un comprobante");
+		let t = await this.saleService.getSaleDetails(e.saleId), n = await this.settingsService.getSettings(), r = (t.items || []).map((e) => ({
+			quantity: e.quantity,
+			productName: e.product?.name ?? "Producto",
+			unitPrice: Number(e.unit_price),
+			totalPrice: Number(e.unit_price) * e.quantity,
+			discountName: e.discount_name ?? null,
+			discountAmount: e.discount_amount == null ? null : Number(e.discount_amount),
+			finalPrice: e.final_unit_price == null ? null : Number(e.final_unit_price) * e.quantity
+		})), i = await this.settingsService.getTaxSettings(), a = {
+			saleId: t.id,
+			businessName: n.business_name || "INVENTARIO-POS",
+			businessAddress: n.business_address || "",
+			businessPhone: n.business_phone || "",
+			businessTaxId: n.business_tax_id || "",
+			ticketFooter: n.ticket_footer || "Gracias por su compra",
+			logoBase64: n.business_logo || void 0,
+			clientName: t.client?.name ?? "Cliente General",
+			clientDni: t.client?.dni ?? "",
+			clientTaxId: t.client?.tax_id ?? null,
+			createdAt: t.created_at,
+			paymentMethod: t.payment_method ?? "CASH",
+			items: r,
+			subtotal: Number(t.subtotal),
+			discountTotal: t.discount_total == null ? void 0 : Number(t.discount_total),
+			taxAmount: Number(t.tax_amount),
+			taxType: i.taxType || "iva",
+			taxRate: i.taxRate || 0,
+			total: Number(t.total)
 		};
-		return this.pdfGenerator.generateSaleReceipt(receiptData);
+		return this.pdfGenerator.generateSaleReceipt(a);
 	}
-	async generateCashCloseReport(generator, request, title) {
-		if (!request.registerId) throw new Error("Se requiere registerId para generar reporte de cierre");
-		const details = await this.cashRegisterService.getRegisterDetails(request.registerId);
-		const settings = await this.settingsService.getSettings();
-		const totalCash = details.sales?.filter((s) => s.payment_method === "CASH").reduce((sum, s) => sum + Number(s.total), 0) ?? 0;
-		const totalCard = details.sales?.filter((s) => s.payment_method === "CARD").reduce((sum, s) => sum + Number(s.total), 0) ?? 0;
-		const expectedCash = Number(details.opening_amount) + Number(details.total_sales);
-		const cashCloseData = {
-			registerId: details.id,
-			openDate: details.opened_at,
-			closeDate: details.closed_at || details.updated_at,
-			openingAmount: Number(details.opening_amount),
-			totalSales: Number(details.total_sales),
-			cashSales: totalCash,
-			cardSales: totalCard,
-			salesCount: details.sales?.length ?? 0,
-			expectedCash,
-			realCash: Number(details.closing_amount) || expectedCash,
-			difference: Number(details.difference) || 0,
-			status: details.status || "PERFECT",
-			businessName: settings.business_name || "INVENTARIO-POS"
+	async generateCashCloseReport(e, t, n) {
+		if (!t.registerId) throw new A("Se requiere registerId para generar reporte de cierre");
+		let r = await this.cashRegisterService.getRegisterDetails(t.registerId), i = await this.settingsService.getSettings(), a = r.sales?.filter((e) => e.payment_method === "CASH").reduce((e, t) => e + Number(t.total), 0) ?? 0, o = r.sales?.filter((e) => e.payment_method === "CARD").reduce((e, t) => e + Number(t.total), 0) ?? 0, s = Number(r.opening_amount) + Number(r.total_sales), c = {
+			registerId: r.id,
+			openDate: r.opened_at,
+			closeDate: r.closed_at || r.updated_at,
+			openingAmount: Number(r.opening_amount),
+			totalSales: Number(r.total_sales),
+			cashSales: a,
+			cardSales: o,
+			salesCount: r.sales?.length ?? 0,
+			expectedCash: s,
+			realCash: Number(r.closing_amount) || s,
+			difference: Number(r.difference) || 0,
+			status: r.status || "PERFECT",
+			businessName: i.business_name || "INVENTARIO-POS"
 		};
-		return generator.generateCashCloseReport(cashCloseData);
+		return e.generateCashCloseReport(c);
 	}
-	getDefaultTitle(type) {
+	getDefaultTitle(e) {
 		return {
 			daily_sales: "Reporte de Ventas del Día",
 			sales_summary: "Resumen de Ventas",
@@ -4037,748 +3761,635 @@ var ReportService = class {
 			low_stock: "Productos con Stock Bajo",
 			top_products: "Productos Más Vendidos",
 			sale_receipt: "Comprobante de Venta",
-			cash_close: "Reporte de Cierre de Caja"
-		}[type] ?? "Reporte";
+			cash_close: "Reporte de Cierre de Caja",
+			purchase_invoice: "Factura de Compra",
+			payment_receipt: "Recibo de Pago a Proveedor"
+		}[e] ?? "Reporte";
 	}
-};
-//#endregion
-//#region src/backend/services/SchedulerService.ts
-var SCHEDULER_PREFIX = "scheduler_";
-var SchedulerService = class {
+}, kt = "scheduler_", At = class {
 	reportService;
 	backupService;
 	dailyTimer = null;
 	weeklyTimer = null;
 	statePath;
-	constructor(reportService, backupService) {
-		this.reportService = reportService;
-		this.backupService = backupService;
-		this.statePath = join(process.cwd(), "scheduler-state.json");
+	constructor(e, t) {
+		this.reportService = e, this.backupService = t, this.statePath = w(process.cwd(), "scheduler-state.json");
 	}
 	start() {
-		logger.info("Starting scheduled tasks");
-		this.scheduleDailyReport();
-		this.scheduleWeeklyReport();
-		this.scheduleDailyBackup();
+		D.info("Starting scheduled tasks"), this.scheduleDailyReport(), this.scheduleWeeklyReport(), this.scheduleDailyBackup();
 	}
 	stop() {
-		if (this.dailyTimer) clearInterval(this.dailyTimer);
-		if (this.weeklyTimer) clearInterval(this.weeklyTimer);
-		logger.info("Stopped scheduled tasks");
+		this.dailyTimer && clearInterval(this.dailyTimer), this.weeklyTimer && clearInterval(this.weeklyTimer), D.info("Stopped scheduled tasks");
+	}
+	getReportsDir() {
+		let e = w(t.isPackaged ? t.getPath("userData") : process.cwd(), "reports");
+		return x(e) || te(e, { recursive: !0 }), e;
+	}
+	saveReportPdf(e, t) {
+		let n = w(this.getReportsDir(), e);
+		return C(n, t), n;
 	}
 	scheduleDailyReport() {
-		const runDaily = async () => {
+		let e = async () => {
 			try {
-				const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-				if (this.getLastRun("daily_report") === today) return;
-				logger.info("Generating daily report");
-				await this.reportService.generateReport({
+				let e = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+				if (this.getLastRun("daily_report") === e) return;
+				D.info("Generating daily report");
+				let t = /* @__PURE__ */ new Date();
+				t.setHours(0, 0, 0, 0);
+				let n = await this.reportService.generateReport({
 					type: "daily_sales",
 					format: "pdf",
+					startDate: t,
+					endDate: /* @__PURE__ */ new Date(),
 					title: `Reporte Diario - ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-PE")}`
-				});
-				this.setLastRun("daily_report", today);
-				logger.info("Daily report saved");
-			} catch (err) {
-				logger.error({ err }, "Error generating daily report");
+				}), r = this.saveReportPdf(`reporte-diario-${e}.pdf`, n);
+				this.setLastRun("daily_report", e), D.info({ filePath: r }, "Daily report saved");
+			} catch (e) {
+				D.error({ err: e }, "Error generating daily report");
 			}
 		};
-		runDaily();
-		this.dailyTimer = setInterval(runDaily, 3600 * 1e3);
+		e(), this.dailyTimer = setInterval(e, 3600 * 1e3);
 	}
 	scheduleWeeklyReport() {
-		const runWeekly = async () => {
+		let e = async () => {
 			try {
-				const now = /* @__PURE__ */ new Date();
-				const weekNum = this.getWeekNumber(now);
-				if (this.getLastRun("weekly_report") === String(weekNum)) return;
-				const startOfWeek = new Date(now);
-				startOfWeek.setDate(now.getDate() - now.getDay());
-				startOfWeek.setHours(0, 0, 0, 0);
-				logger.info("Generating weekly report");
-				await this.reportService.generateReport({
+				let e = /* @__PURE__ */ new Date(), t = this.getWeekNumber(e);
+				if (this.getLastRun("weekly_report") === String(t)) return;
+				let n = new Date(e);
+				n.setDate(e.getDate() - e.getDay()), n.setHours(0, 0, 0, 0), D.info("Generating weekly report");
+				let r = await this.reportService.generateReport({
 					type: "sales_summary",
 					format: "pdf",
-					startDate: startOfWeek,
-					endDate: now,
-					title: `Reporte Semanal - Semana ${weekNum}`
-				});
-				this.setLastRun("weekly_report", String(weekNum));
-				logger.info("Weekly report saved");
-			} catch (err) {
-				logger.error({ err }, "Error generating weekly report");
+					startDate: n,
+					endDate: e,
+					title: `Reporte Semanal - Semana ${t}`
+				}), i = this.saveReportPdf(`reporte-semanal-semana-${t}.pdf`, r);
+				this.setLastRun("weekly_report", String(t)), D.info({ filePath: i }, "Weekly report saved");
+			} catch (e) {
+				D.error({ err: e }, "Error generating weekly report");
 			}
 		};
-		runWeekly();
-		this.weeklyTimer = setInterval(runWeekly, 360 * 60 * 1e3);
+		e(), this.weeklyTimer = setInterval(e, 360 * 60 * 1e3);
 	}
 	scheduleDailyBackup() {
-		const runBackup = async () => {
+		let e = async () => {
 			try {
-				const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-				if (this.getLastRun("daily_backup") === today) return;
-				logger.info("Creating daily backup");
-				await this.backupService.createBackup(`auto-${today}`);
-				this.setLastRun("daily_backup", today);
-				logger.info("Daily backup created");
-			} catch (err) {
-				logger.error({ err }, "Error creating daily backup");
+				let e = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+				if (this.getLastRun("daily_backup") === e) return;
+				D.info("Creating daily backup"), await this.backupService.createBackup(`auto-${e}`), this.setLastRun("daily_backup", e), D.info("Daily backup created");
+			} catch (e) {
+				D.error({ err: e }, "Error creating daily backup");
 			}
 		};
-		runBackup();
-		setInterval(runBackup, 3600 * 1e3);
+		e(), setInterval(e, 3600 * 1e3);
 	}
-	getLastRun(key) {
+	getLastRun(e) {
 		try {
-			if (!existsSync(this.statePath)) return "";
-			return JSON.parse(readFileSync(this.statePath, "utf-8"))[SCHEDULER_PREFIX + key] ?? "";
+			return x(this.statePath) ? JSON.parse(S(this.statePath, "utf-8"))[kt + e] ?? "" : "";
 		} catch {
 			return "";
 		}
 	}
-	setLastRun(key, value) {
+	setLastRun(e, t) {
 		try {
-			let data = {};
-			if (existsSync(this.statePath)) data = JSON.parse(readFileSync(this.statePath, "utf-8"));
-			data[SCHEDULER_PREFIX + key] = value;
-			writeFileSync(this.statePath, JSON.stringify(data, null, 2));
+			let n = {};
+			x(this.statePath) && (n = JSON.parse(S(this.statePath, "utf-8"))), n[kt + e] = t, C(this.statePath, JSON.stringify(n, null, 2));
 		} catch {}
 	}
-	getWeekNumber(date) {
-		const startOfYear = new Date(date.getFullYear(), 0, 1);
-		const diff = date.getTime() - startOfYear.getTime();
-		return Math.ceil((diff / 864e5 + startOfYear.getDay() + 1) / 7);
+	getWeekNumber(e) {
+		let t = new Date(e.getFullYear(), 0, 1), n = e.getTime() - t.getTime();
+		return Math.ceil((n / 864e5 + t.getDay() + 1) / 7);
 	}
-};
-//#endregion
-//#region src/backend/services/DiscountService.ts
-var DiscountService = class {
+}, jt = class {
 	discountRepo;
-	constructor(discountRepo) {
-		this.discountRepo = discountRepo;
+	constructor(e) {
+		this.discountRepo = e;
 	}
-	async getAllDiscounts(activeOnly) {
-		return this.discountRepo.findAll(activeOnly);
+	async getAllDiscounts(e) {
+		return this.discountRepo.findAll(e);
 	}
-	async getDiscountById(id) {
-		const discount = await this.discountRepo.findById(id);
-		if (!discount) throw new NotFoundError("Descuento");
-		return discount;
+	async getDiscountById(e) {
+		let t = await this.discountRepo.findById(e);
+		if (!t) throw new k("Descuento");
+		return t;
 	}
-	async createDiscount(data, _userId = 1) {
+	async createDiscount(e, t = 1) {
 		return {
-			success: true,
-			id: (await this.discountRepo.create(data)).id
+			success: !0,
+			id: (await this.discountRepo.create(e)).id
 		};
 	}
-	async updateDiscount(id, data) {
-		await this.getDiscountById(id);
-		return {
-			success: true,
-			discount: await this.discountRepo.update(id, data)
+	async updateDiscount(e, t) {
+		return await this.getDiscountById(e), {
+			success: !0,
+			discount: await this.discountRepo.update(e, t)
 		};
 	}
-	async deleteDiscount(id) {
-		await this.getDiscountById(id);
-		await this.discountRepo.delete(id);
-		return { success: true };
+	async deleteDiscount(e) {
+		return await this.getDiscountById(e), await this.discountRepo.delete(e), { success: !0 };
 	}
-	async getApplicableDiscounts(productId, totalAmount) {
-		return this.discountRepo.findApplicableToProduct(productId, totalAmount);
+	async getApplicableDiscounts(e, t) {
+		return this.discountRepo.findApplicableToProduct(e, t);
 	}
-	calculateDiscount(product, discount, quantity) {
-		const lineTotal = Money.create(product.price_sale).multiply(quantity);
-		let discountAmount;
-		if (discount.type === "PERCENTAGE") discountAmount = Percentage.create(discount.value).apply(lineTotal);
+	calculateDiscount(e, t, n) {
+		let r = N.create(e.price_sale).multiply(n), i;
+		if (t.type === "PERCENTAGE") i = Je.create(t.value).apply(r);
 		else {
-			const fixedDiscount = Money.create(discount.value);
-			discountAmount = fixedDiscount.isGreaterThan(lineTotal) ? lineTotal : fixedDiscount;
+			let e = N.create(t.value);
+			i = e.isGreaterThan(r) ? r : e;
 		}
 		return {
-			finalUnitPrice: lineTotal.subtract(discountAmount).multiply(1 / quantity).toNumber(),
-			discountAmount: discountAmount.toNumber()
+			finalUnitPrice: r.subtract(i).multiply(1 / n).toNumber(),
+			discountAmount: i.toNumber()
 		};
+	}
+}, Mt = class {
+	productRepo;
+	supplierRepo;
+	cashRegisterRepo;
+	constructor(e, t, n) {
+		this.productRepo = e, this.supplierRepo = t, this.cashRegisterRepo = n;
+	}
+	async getSummary() {
+		try {
+			let [e, t, n, r] = await Promise.all([
+				this.cashRegisterRepo.getTotalInflow(),
+				this.supplierRepo.getTotalPaid(),
+				this.supplierRepo.getAccountsPayable(),
+				this.productRepo.getInventoryValuation()
+			]), i = (e) => Math.round(e * 100) / 100;
+			return {
+				cashPosition: {
+					total_inflow: i(e),
+					paid_to_suppliers: i(t),
+					available: i(e - t)
+				},
+				total_debt: i(n.reduce((e, t) => e + t.total_owed, 0)),
+				payables: n,
+				projection: {
+					units_in_stock: r.units_in_stock,
+					inventory_cost_value: r.cost_value,
+					potential_revenue: r.potential_revenue,
+					projected_gross_profit: i(r.potential_revenue - r.cost_value)
+				}
+			};
+		} catch (e) {
+			throw D.error("Get accounting summary error:", e), e;
+		}
 	}
 };
 //#endregion
 //#region src/backend/di/container.ts
-function buildContainer(prisma) {
-	const productRepo = new PrismaProductRepository(prisma);
-	const clientRepo = new PrismaClientRepository(prisma);
-	const saleRepo = new PrismaSaleRepository(prisma);
-	const cashRegisterRepo = new PrismaCashRegisterRepository(prisma);
-	const supplierRepo = new PrismaSupplierRepository(prisma);
-	const purchaseRepo = new PrismaPurchaseRepository(prisma);
-	const settingsRepo = new PrismaSettingsRepository(prisma);
-	const userRepo = new PrismaUserRepository(prisma);
-	const categoryRepo = new PrismaCategoryRepository(prisma);
-	const auditLogRepo = new PrismaAuditLogRepository(prisma);
-	const dashboardRepo = new PrismaDashboardRepository(prisma);
-	const discountRepo = new PrismaDiscountRepository(prisma);
-	const cacheService = new CacheService();
-	const backupAdapter = new ElectronBackupService();
-	const pdfReportGenerator = new PDFReportGenerator();
-	const excelReportGenerator = new ExcelReportGenerator();
-	const dashboardService = new DashboardService(dashboardRepo, cacheService);
-	const productService = new ProductService(productRepo, categoryRepo, auditLogRepo);
-	const clientService = new ClientService(clientRepo, auditLogRepo);
-	const cashRegisterService = new CashRegisterService(cashRegisterRepo, auditLogRepo);
-	const settingsService = new SettingsService(settingsRepo);
-	const userService = new UserService(userRepo, auditLogRepo);
-	const authService = new AuthService(userRepo);
-	const supplierService = new SupplierService(supplierRepo, auditLogRepo);
-	const purchaseService = new PurchaseService(purchaseRepo, supplierRepo, productRepo, auditLogRepo);
-	const discountService = new DiscountService(discountRepo);
-	const saleService = new SaleService(saleRepo, productRepo, clientRepo, cashRegisterRepo, settingsRepo, auditLogRepo, discountRepo, dashboardService);
-	const backupService = new BackupService(backupAdapter);
-	const categoryService = new CategoryService(categoryRepo, auditLogRepo);
-	const reportService = new ReportService(pdfReportGenerator, excelReportGenerator, dashboardService, saleService, productService, cashRegisterService, settingsService);
+function Nt(e) {
+	let t = new ge(e), n = new _e(e), r = new ve(e), i = new ye(e), a = new be(e), o = new xe(e), s = new Pe(e), c = new Fe(e), l = new Ie(e), u = new Le(e), d = new Re(e), f = new ze(e), p = new Dt(), m = new Ue(), h = new We(), g = new Ge(), _ = new Et(d, p), v = new Ke(t, l, u, o), y = new qe(n, u), b = new Xe(i, u), ee = new $e(s), x = new ot(c, u), te = new St(c), S = new Ze(a, u, i), C = new Qe(o, a, t, u), ne = new jt(f), w = new Ye(r, t, n, i, s, u, f, _), T = new wt(m), E = new Ct(l, u), re = new Ot(h, g, _, w, v, b, ee, C, S);
 	return {
-		prisma,
-		userRepo,
-		productService,
-		clientService,
-		saleService,
-		cashRegisterService,
-		settingsService,
-		userService,
-		authService,
-		supplierService,
-		purchaseService,
-		categoryService,
-		dashboardService,
-		backupService,
-		reportService,
-		schedulerService: new SchedulerService(reportService, backupService),
-		discountService,
-		cacheService
+		prisma: e,
+		userRepo: c,
+		productService: v,
+		clientService: y,
+		saleService: w,
+		cashRegisterService: b,
+		settingsService: ee,
+		userService: x,
+		authService: te,
+		supplierService: S,
+		purchaseService: C,
+		categoryService: E,
+		dashboardService: _,
+		backupService: T,
+		reportService: re,
+		schedulerService: new At(re, T),
+		discountService: ne,
+		accountingService: new Mt(t, a, i),
+		cacheService: p
 	};
 }
 //#endregion
 //#region src/backend/di/registry.ts
-var _container = null;
-function getContainer() {
-	if (!_container) throw new Error("Container not initialized");
-	return _container;
+var Pt = null;
+function Ft() {
+	if (!Pt) throw Error("Container not initialized");
+	return Pt;
 }
-function setContainer(c) {
-	_container = c;
+function It(e) {
+	Pt = e;
 }
 //#endregion
 //#region src/backend/utils/ipcWrapper.ts
-function formatError(error) {
-	if (error instanceof ZodError) return {
-		success: false,
-		message: "Error de validación: " + error.issues.map((e) => e.message).join(", "),
-		errors: error.issues.map((e) => `${e.path.join(".")}: ${e.message}`),
+function Lt(e) {
+	return e instanceof u ? {
+		success: !1,
+		message: "Error de validación: " + e.issues.map((e) => e.message).join(", "),
+		errors: e.issues.map((e) => `${e.path.join(".")}: ${e.message}`),
 		code: "VALIDATION"
-	};
-	if (error instanceof DomainError) return {
-		success: false,
-		message: error.message,
-		code: error.code,
-		errors: error instanceof ValidationError ? error.errors : void 0
-	};
-	logger.error({ err: error }, "Unhandled IPC Error");
-	return {
-		success: false,
+	} : e instanceof O ? {
+		success: !1,
+		message: e.message,
+		code: e.code,
+		errors: e instanceof A ? e.errors : void 0
+	} : (D.error({ err: e }, "Unhandled IPC Error"), {
+		success: !1,
 		message: "Ocurrió un error inesperado en el sistema",
 		code: "INTERNAL"
+	});
+}
+function B(e, t = "Error interno") {
+	return D.error({ err: e }, `[SafeHandler] Error: ${t}`), {
+		success: !1,
+		message: t
 	};
 }
-function sanitizedCatch(error, genericMessage = "Error interno") {
-	logger.error({ err: error }, `[SafeHandler] Error: ${genericMessage}`);
-	return {
-		success: false,
-		message: genericMessage
-	};
-}
-function wrapIpc(handler, schema) {
-	return async (_event, ...args) => {
+function V(e, t) {
+	return async (n, ...r) => {
 		try {
-			if (schema && args.length > 0) {
-				const result = schema.safeParse(args[0]);
-				if (!result.success) return {
-					success: false,
-					message: "Error de validación: " + result.error.issues.map((e) => e.message).join(", "),
-					errors: result.error.issues.map((e) => `${e.path.join(".")}: ${e.message}`),
+			if (t && r.length > 0) {
+				let e = t.safeParse(r[0]);
+				if (!e.success) return {
+					success: !1,
+					message: "Error de validación: " + e.error.issues.map((e) => e.message).join(", "),
+					errors: e.error.issues.map((e) => `${e.path.join(".")}: ${e.message}`),
 					code: "VALIDATION"
 				};
-				args[0] = result.data;
+				r[0] = e.data;
 			}
-			const data = await handler(...args);
-			if (data && typeof data === "object" && "success" in data) return data;
-			return {
-				success: true,
-				data
+			let n = await e(...r);
+			return n && typeof n == "object" && "success" in n ? n : {
+				success: !0,
+				data: n
 			};
-		} catch (error) {
-			return formatError(error);
+		} catch (e) {
+			return Lt(e);
 		}
 	};
 }
-function handleIpcError(error) {
-	return formatError(error instanceof Error ? error : new Error(String(error)));
+function Rt(e) {
+	return Lt(e instanceof Error ? e : Error(String(e)));
 }
 //#endregion
 //#region src/backend/auth/session.ts
-var currentUser = null;
-function setCurrentUser(user) {
-	currentUser = user;
+var zt = null;
+function Bt(e) {
+	zt = e;
 }
-function getCurrentUser() {
-	return currentUser;
+function H() {
+	return zt;
 }
-function clearCurrentUser() {
-	currentUser = null;
+function Vt() {
+	zt = null;
 }
 //#endregion
 //#region src/backend/auth/authorize.ts
-var UnauthorizedError = class extends DomainError {
+var U = class extends O {
 	code = "UNAUTHORIZED";
 	constructor() {
 		super("No autenticado");
 	}
-};
-var ForbiddenError = class extends DomainError {
+}, W = class extends O {
 	code = "FORBIDDEN";
-	constructor(roles) {
-		super(`Acceso denegado. Se requiere rol: ${roles.join(" o ")}`);
+	constructor(e) {
+		super(`Acceso denegado. Se requiere rol: ${e.join(" o ")}`);
 	}
 };
-/**
-* Wraps an IPC handler to require specific roles.
-* Must be placed BETWEEN the handler function and wrapIpc:
-*
-*   ipcMain.handle("users:create", wrapIpc(requireRole('ADMIN')(data => userService.createUser(data))));
-*/
-function requireRole(...roles) {
-	return function(handler) {
-		const wrapped = (async (...args) => {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (!roles.includes(user.role)) throw new ForbiddenError(roles);
-			return handler(...args);
+function G(...e) {
+	return function(t) {
+		return (async (...n) => {
+			let r = H();
+			if (!r) throw new U();
+			if (!e.includes(r.role)) throw new W(e);
+			return t(...n);
 		});
-		return wrapped;
 	};
 }
 //#endregion
 //#region src/backend/ipc/shared.ts
-var $ = new Proxy({}, { get(_, prop) {
-	return getContainer()[prop];
+var K = new Proxy({}, { get(e, t) {
+	return Ft()[t];
 } });
-function withRoles(roles, handler) {
-	const authorizedHandler = requireRole(...roles)(handler);
-	return (async (...args) => {
+function Ht(e, t) {
+	let n = G(...e)(t);
+	return (async (...e) => {
 		try {
-			return await authorizedHandler(...args);
-		} catch (error) {
-			return handleIpcError(error);
+			return await n(...e);
+		} catch (e) {
+			return Rt(e);
 		}
 	});
 }
-var requireSession = (handler) => withRoles(["ADMIN", "VENDEDOR"], handler);
-var requireAdmin = (handler) => withRoles(["ADMIN"], handler);
-function getSessionUserId() {
-	const user = getCurrentUser();
-	if (!user) throw new UnauthorizedError();
-	return user.id;
+var q = (e) => Ht(["ADMIN", "VENDEDOR"], e), J = (e) => Ht(["ADMIN"], e);
+function Y() {
+	let e = H();
+	if (!e) throw new U();
+	return e.id;
+}
+//#endregion
+//#region src/backend/ipc/accountingHandlers.ts
+function Ut() {
+	r.handle("accounting:getSummary", q(async () => {
+		try {
+			let e = H();
+			if (!e) throw new U();
+			if (e.role !== "ADMIN") throw new W(["ADMIN"]);
+			return await K.accountingService.getSummary();
+		} catch (e) {
+			return D.error("[Accounting] getSummary error:", e), B(e, "Error al obtener resumen contable");
+		}
+	}));
 }
 //#endregion
 //#region src/backend/ipc/administrationHandlers.ts
-function registerAdministrationHandlers() {
-	ipcMain.handle("users:getAll", requireAdmin(async () => {
+function Wt() {
+	r.handle("users:getAll", J(async () => {
 		try {
-			return await requireRole("ADMIN")(async () => {
-				return await $.userService.getAllUsers();
-			})();
-		} catch (error) {
-			logger.error("[Users] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener usuarios");
+			return await G("ADMIN")(async () => await K.userService.getAllUsers())();
+		} catch (e) {
+			return D.error("[Users] getAll error:", e), B(e, "Error al obtener usuarios");
 		}
-	}));
-	ipcMain.handle("users:getById", requireAdmin(async (_, id) => {
+	})), r.handle("users:getById", J(async (e, t) => {
 		try {
-			return await requireRole("ADMIN")(async () => {
-				return await $.userService.getUserById(id);
-			})();
-		} catch (error) {
-			logger.error("[Users] getById error:", error);
-			return sanitizedCatch(error, "Error al obtener usuario");
+			return await G("ADMIN")(async () => await K.userService.getUserById(t))();
+		} catch (e) {
+			return D.error("[Users] getById error:", e), B(e, "Error al obtener usuario");
 		}
-	}));
-	ipcMain.handle("users:create", wrapIpc(requireRole("ADMIN")((userData) => $.userService.createUser(userData, getSessionUserId())), userCreateSchema));
-	ipcMain.handle("users:update", wrapIpc(requireRole("ADMIN")(async (id, userData) => {
-		const parsed = userCreateSchema.partial().parse(userData);
-		return await $.userService.updateUser(id, parsed, getSessionUserId());
-	})));
-	ipcMain.handle("users:delete", wrapIpc(requireRole("ADMIN")((id) => $.userService.deleteUser(id, getSessionUserId()))));
-	ipcMain.handle("users:changePassword", wrapIpc(requireRole("ADMIN")((userId, newPassword) => $.userService.changePassword(userId, newPassword, getSessionUserId()))));
-	ipcMain.handle("suppliers:getAll", requireSession(async (_, search) => {
+	})), r.handle("users:create", V(G("ADMIN")((e) => K.userService.createUser(e, Y())), je)), r.handle("users:update", V(G("ADMIN")(async (e, t) => {
+		let n = je.partial().parse(t);
+		return await K.userService.updateUser(e, n, Y());
+	}))), r.handle("users:delete", V(G("ADMIN")((e) => K.userService.deleteUser(e, Y())))), r.handle("users:changePassword", V(G("ADMIN")((e, t) => K.userService.changePassword(e, t, Y())))), r.handle("suppliers:getAll", q(async (e, t) => {
 		try {
-			return await $.supplierService.getAllSuppliers(search);
-		} catch (error) {
+			return await K.supplierService.getAllSuppliers(t);
+		} catch {
 			return [];
 		}
-	}));
-	ipcMain.handle("suppliers:getById", requireSession(async (_, id) => {
+	})), r.handle("suppliers:getById", q(async (e, t) => {
 		try {
-			return await $.supplierService.getSupplierById(id);
-		} catch (error) {
+			return await K.supplierService.getSupplierById(t);
+		} catch {
 			return null;
 		}
-	}));
-	ipcMain.handle("suppliers:create", wrapIpc(requireRole("ADMIN")((data) => $.supplierService.createSupplier(data, getSessionUserId())), supplierSchema));
-	ipcMain.handle("suppliers:update", wrapIpc(requireRole("ADMIN")(async (id, data) => {
-		const parsed = supplierSchema.partial().parse(data);
-		return await $.supplierService.updateSupplier(id, parsed, getSessionUserId());
-	})));
-	ipcMain.handle("suppliers:delete", wrapIpc(requireRole("ADMIN")((id) => $.supplierService.deleteSupplier(id, getSessionUserId()))));
-	ipcMain.handle("purchases:getAll", requireAdmin(async (_, supplierId, status) => {
+	})), r.handle("suppliers:create", V(G("ADMIN")((e) => K.supplierService.createSupplier(e, Y())), Oe)), r.handle("suppliers:update", V(G("ADMIN")(async (e, t) => {
+		let n = Oe.partial().parse(t);
+		return await K.supplierService.updateSupplier(e, n, Y());
+	}))), r.handle("suppliers:delete", V(G("ADMIN")((e) => K.supplierService.deleteSupplier(e, Y())))), r.handle("suppliers:getAccountsPayable", q(async () => {
 		try {
-			return await $.purchaseService.getAllPurchases(supplierId, status);
-		} catch (error) {
+			return await K.supplierService.getAccountsPayable();
+		} catch (e) {
+			return D.error("[Suppliers] getAccountsPayable error:", e), {
+				payables: [],
+				cashPosition: {
+					total_inflow: 0,
+					paid_to_suppliers: 0,
+					available: 0
+				}
+			};
+		}
+	})), r.handle("suppliers:getDebt", q(async (e, t) => {
+		try {
+			return await K.supplierService.getSupplierDebt(t);
+		} catch (e) {
+			return D.error("[Suppliers] getDebt error:", e), null;
+		}
+	})), r.handle("suppliers:getPayments", q(async (e, t) => {
+		try {
+			return await K.supplierService.getSupplierPayments(t);
+		} catch (e) {
+			return D.error("[Suppliers] getPayments error:", e), [];
+		}
+	})), r.handle("suppliers:pay", V(G("ADMIN")((e, t, n) => K.supplierService.paySupplier(e, t, Y(), n)))), r.handle("purchases:getAll", J(async (e, t, n) => {
+		try {
+			return await K.purchaseService.getAllPurchases(t, n);
+		} catch {
 			return [];
 		}
-	}));
-	ipcMain.handle("purchases:getById", requireAdmin(async (_, id) => {
+	})), r.handle("purchases:getById", J(async (e, t) => {
 		try {
-			return await $.purchaseService.getPurchaseById(id);
-		} catch (error) {
+			return await K.purchaseService.getPurchaseById(t);
+		} catch {
 			return null;
 		}
-	}));
-	ipcMain.handle("purchases:create", wrapIpc(requireRole("ADMIN")((data) => $.purchaseService.createPurchase(data, getSessionUserId())), purchaseSchema));
-	ipcMain.handle("purchases:receive", wrapIpc(requireRole("ADMIN")((purchaseId) => $.purchaseService.receivePurchase(purchaseId, getSessionUserId()))));
-	ipcMain.handle("purchases:cancel", wrapIpc(requireRole("ADMIN")((purchaseId) => $.purchaseService.cancelPurchase(purchaseId, getSessionUserId()))));
-	ipcMain.handle("purchases:updatePaymentStatus", wrapIpc(requireRole("ADMIN")((purchaseId, paymentStatus) => $.purchaseService.updatePaymentStatus(purchaseId, paymentStatus))));
-	ipcMain.handle("backup:create", wrapIpc(requireRole("ADMIN")((label) => $.backupService.createBackup(label))));
-	ipcMain.handle("backup:list", requireAdmin(async () => {
+	})), r.handle("purchases:create", V(G("ADMIN")((e) => K.purchaseService.createPurchase(e, Y())), Ae)), r.handle("purchases:receive", V(G("ADMIN")((e) => K.purchaseService.receivePurchase(e, Y())))), r.handle("purchases:cancel", V(G("ADMIN")((e) => K.purchaseService.cancelPurchase(e, Y())))), r.handle("purchases:updatePaymentStatus", V(G("ADMIN")((e, t) => K.purchaseService.updatePaymentStatus(e, t)))), r.handle("backup:create", V(G("ADMIN")((e) => K.backupService.createBackup(e)))), r.handle("backup:list", J(async () => {
 		try {
-			return await $.backupService.listBackups();
-		} catch (error) {
-			logger.error("[IPC] Error listing backups:", error);
-			return [];
+			return await K.backupService.listBackups();
+		} catch (e) {
+			return D.error("[IPC] Error listing backups:", e), [];
 		}
-	}));
-	ipcMain.handle("backup:restore", wrapIpc(requireRole("ADMIN")((backupPath) => $.backupService.restoreBackup(backupPath))));
-	ipcMain.handle("backup:delete", wrapIpc(requireRole("ADMIN")((backupPath) => $.backupService.deleteBackup(backupPath))));
+	})), r.handle("backup:restore", V(G("ADMIN")((e) => K.backupService.restoreBackup(e)))), r.handle("backup:delete", V(G("ADMIN")((e) => K.backupService.deleteBackup(e))));
 }
 //#endregion
 //#region src/backend/ipc/authSetupHandlers.ts
-function registerAuthSetupHandlers() {
-	/**
-	* AUTH
-	*/
-	ipcMain.handle("auth:login", async (_, username, password) => {
+function Gt() {
+	r.handle("auth:login", async (e, t, n) => {
 		try {
-			const result = await $.authService.login(username, password);
-			if (result.success && result.user) setCurrentUser({
-				id: result.user.id,
-				username: result.user.username,
-				role: result.user.role
-			});
-			return result;
-		} catch (error) {
-			logger.error("[Auth] Login error:", error);
-			return sanitizedCatch(error, "Error de autenticación");
+			let e = await K.authService.login(t, n);
+			return e.success && e.user && Bt({
+				id: e.user.id,
+				username: e.user.username,
+				role: e.user.role
+			}), e;
+		} catch (e) {
+			return D.error("[Auth] Login error:", e), B(e, "Error de autenticación");
 		}
-	});
-	ipcMain.handle("auth:logout", async () => {
-		clearCurrentUser();
-		return { success: true };
-	});
-	ipcMain.handle("auth:checkSession", async () => {
-		const user = getCurrentUser();
+	}), r.handle("auth:logout", async () => (Vt(), { success: !0 })), r.handle("auth:checkSession", async () => {
+		let e = H();
 		return {
-			authenticated: !!user,
-			user
+			authenticated: !!e,
+			user: e
 		};
-	});
-	ipcMain.handle("auth:getSecurityQuestion", async (_, username) => {
+	}), r.handle("auth:getSecurityQuestion", async (e, t) => {
 		try {
-			return await $.authService.getSecurityQuestion(username);
-		} catch (error) {
-			return sanitizedCatch(error, "Error al obtener pregunta de seguridad");
+			return await K.authService.getSecurityQuestion(t);
+		} catch (e) {
+			return B(e, "Error al obtener pregunta de seguridad");
 		}
-	});
-	ipcMain.handle("auth:verifySecurityAnswer", async (_, username, answer) => {
+	}), r.handle("auth:verifySecurityAnswer", async (e, t, n) => {
 		try {
-			return await $.authService.verifySecurityAnswer(username, answer);
-		} catch (error) {
-			return sanitizedCatch(error, "Error al verificar respuesta");
+			return await K.authService.verifySecurityAnswer(t, n);
+		} catch (e) {
+			return B(e, "Error al verificar respuesta");
 		}
-	});
-	ipcMain.handle("auth:resetPassword", async (_, token, newPassword) => {
+	}), r.handle("auth:resetPassword", async (e, t, n) => {
 		try {
-			return await $.authService.resetPassword(token, newPassword);
-		} catch (error) {
-			return sanitizedCatch(error, "Error al restablecer contraseña");
+			return await K.authService.resetPassword(t, n);
+		} catch (e) {
+			return B(e, "Error al restablecer contraseña");
 		}
-	});
-	ipcMain.handle("auth:setSecurityQuestion", wrapIpc(requireRole("ADMIN")(async (_, userId, question, answer) => {
-		return await $.authService.setSecurityQuestion(userId, question, answer);
-	})));
-	/**
-	* SETUP (First-run wizard)
-	*/
-	ipcMain.handle("setup:status", async () => {
+	}), r.handle("auth:setSecurityQuestion", V(G("ADMIN")(async (e, t, n, r) => await K.authService.setSecurityQuestion(t, n, r)))), r.handle("setup:status", async () => {
 		try {
-			return { needsSetup: await $.userRepo.count() === 0 };
-		} catch (error) {
-			logger.error("[Setup] Status error:", error);
-			return { needsSetup: true };
+			return { needsSetup: await K.userRepo.count() === 0 };
+		} catch (e) {
+			return D.error("[Setup] Status error:", e), { needsSetup: !0 };
 		}
-	});
-	ipcMain.handle("setup:complete", async (_, data) => {
+	}), r.handle("setup:complete", async (e, t) => {
 		try {
-			const result = await $.authService.registerInitialAdmin({
-				username: data.user.username,
-				password: data.user.password,
+			let e = await K.authService.registerInitialAdmin({
+				username: t.user.username,
+				password: t.user.password,
 				role: "ADMIN",
-				security_question: data.user.security_question,
-				security_answer: data.user.security_answer
+				security_question: t.user.security_question,
+				security_answer: t.user.security_answer
 			});
-			if (!result.success || !result.user) return {
-				success: false,
-				message: result.error || "Error al crear el usuario"
+			if (!e.success || !e.user) return {
+				success: !1,
+				message: e.error || "Error al crear el usuario"
 			};
-			const user = result.user;
-			logger.info({ userId: user.id }, "User created during setup");
-			setCurrentUser({
-				id: user.id,
-				username: user.username,
-				role: user.role
+			let n = e.user;
+			D.info({ userId: n.id }, "User created during setup"), Bt({
+				id: n.id,
+				username: n.username,
+				role: n.role
 			});
 			try {
-				await $.settingsService.updateSettings(data.settings);
-				logger.info({ settings: Object.keys(data.settings) }, "Settings saved during setup");
-			} catch (settingsErr) {
-				logger.error({
-					err: settingsErr,
-					settings: Object.keys(data.settings)
-				}, "[Setup] Settings save error");
-				return {
-					success: false,
-					message: "Error al guardar la configuración del negocio: " + (settingsErr?.message || String(settingsErr))
+				await K.settingsService.updateSettings(t.settings), D.info({ settings: Object.keys(t.settings) }, "Settings saved during setup");
+			} catch (e) {
+				return D.error({
+					err: e,
+					settings: Object.keys(t.settings)
+				}, "[Setup] Settings save error"), {
+					success: !1,
+					message: "Error al guardar la configuración del negocio: " + (e?.message || String(e))
 				};
 			}
 			return {
-				success: true,
-				user
+				success: !0,
+				user: n
 			};
-		} catch (error) {
-			logger.error({ err: error }, "[Setup] Complete error");
-			return sanitizedCatch(error, "Error durante la configuración inicial");
+		} catch (e) {
+			return D.error({ err: e }, "[Setup] Complete error"), B(e, "Error durante la configuración inicial");
 		}
 	});
 }
 //#endregion
 //#region src/backend/ipc/catalogHandlers.ts
-function registerCatalogHandlers() {
-	/**
-	* CLIENTS
-	*/
-	ipcMain.handle("clients:getAll", requireSession(async (_, search) => {
+function Kt() {
+	r.handle("clients:getAll", q(async (e, t) => {
 		try {
-			return await $.clientService.getAllClients(search);
-		} catch (error) {
-			logger.error("[Clients] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener clientes");
+			return await K.clientService.getAllClients(t);
+		} catch (e) {
+			return D.error("[Clients] getAll error:", e), B(e, "Error al obtener clientes");
 		}
-	}));
-	ipcMain.handle("clients:getById", requireSession(async (_, id) => {
+	})), r.handle("clients:getById", q(async (e, t) => {
 		try {
-			return await $.clientService.getClientById(id);
-		} catch (error) {
-			logger.error("[Clients] getById error:", error);
-			return sanitizedCatch(error, "Error al obtener cliente");
+			return await K.clientService.getClientById(t);
+		} catch (e) {
+			return D.error("[Clients] getById error:", e), B(e, "Error al obtener cliente");
 		}
-	}));
-	ipcMain.handle("clients:create", wrapIpc(requireSession((clientData) => $.clientService.createClient(clientData, getSessionUserId())), clientSchema));
-	ipcMain.handle("clients:update", wrapIpc(requireSession((id, clientData) => $.clientService.updateClient(id, clientData, getSessionUserId()))));
-	ipcMain.handle("clients:delete", requireAdmin(async (_, id) => {
+	})), r.handle("clients:create", V(q((e) => K.clientService.createClient(e, Y())), Ee)), r.handle("clients:update", V(q((e, t) => K.clientService.updateClient(e, t, Y())))), r.handle("clients:delete", J(async (e, t) => {
 		try {
-			return await $.clientService.deleteClient(id, getSessionUserId());
-		} catch (error) {
-			logger.error("[Clients] delete error:", error);
-			return sanitizedCatch(error, "Error al eliminar cliente");
+			return await K.clientService.deleteClient(t, Y());
+		} catch (e) {
+			return D.error("[Clients] delete error:", e), B(e, "Error al eliminar cliente");
 		}
-	}));
-	/**
-	* PRODUCTS
-	*/
-	ipcMain.handle("products:getAll", requireSession(async (_, search, categoryId) => {
+	})), r.handle("products:getAll", q(async (e, t, n) => {
 		try {
-			return await $.productService.getAllProducts(search, categoryId);
-		} catch (error) {
-			logger.error("[Products] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener productos");
+			return await K.productService.getAllProducts(t, n);
+		} catch (e) {
+			return D.error("[Products] getAll error:", e), B(e, "Error al obtener productos");
 		}
-	}));
-	ipcMain.handle("products:getById", requireSession(async (_, id) => {
+	})), r.handle("products:getById", q(async (e, t) => {
 		try {
-			return await $.productService.getProductById(id);
-		} catch (error) {
-			logger.error("[Products] getById error:", error);
-			return sanitizedCatch(error, "Error al obtener producto");
+			return await K.productService.getProductById(t);
+		} catch (e) {
+			return D.error("[Products] getById error:", e), B(e, "Error al obtener producto");
 		}
-	}));
-	ipcMain.handle("products:getLowStock", requireSession(async () => {
+	})), r.handle("products:getLowStock", q(async () => {
 		try {
-			return await $.dashboardService.getLowStockProducts(50);
-		} catch (error) {
-			logger.error("Get low stock products error:", error);
-			return [];
+			return await K.dashboardService.getLowStockProducts(50);
+		} catch (e) {
+			return D.error("Get low stock products error:", e), [];
 		}
-	}));
-	ipcMain.handle("products:create", wrapIpc(requireAdmin((productData) => $.productService.createProduct(productData, getSessionUserId())), productSchema));
-	ipcMain.handle("products:update", wrapIpc(requireAdmin((id, productData) => $.productService.updateProduct(id, productData, getSessionUserId()))));
-	ipcMain.handle("products:delete", requireAdmin(async (_, id) => {
+	})), r.handle("products:create", V(J((e) => K.productService.createProduct(e, Y())), Se)), r.handle("products:update", V(J((e, t) => K.productService.updateProduct(e, t, Y())))), r.handle("products:delete", J(async (e, t) => {
 		try {
-			return await $.productService.deleteProduct(id, getSessionUserId());
-		} catch (error) {
-			logger.error("[Products] delete error:", error);
-			return sanitizedCatch(error, "Error al eliminar producto");
+			return await K.productService.deleteProduct(t, Y());
+		} catch (e) {
+			return D.error("[Products] delete error:", e), B(e, "Error al eliminar producto");
 		}
-	}));
-	ipcMain.handle("products:addStock", requireAdmin(async (_, productId, quantity, reasonOrUserId, legacyReason) => {
+	})), r.handle("products:addStock", J(async (e, t, n, r, i) => {
 		try {
-			const reason = legacyReason ?? (typeof reasonOrUserId === "string" ? reasonOrUserId : void 0);
-			return await $.productService.addStock(productId, quantity, getSessionUserId(), reason);
-		} catch (error) {
-			logger.error("[Products] addStock error:", error);
-			return sanitizedCatch(error, "Error al añadir stock");
+			let e = i ?? (typeof r == "string" ? r : void 0);
+			return await K.productService.addStock(t, n, Y(), e);
+		} catch (e) {
+			return D.error("[Products] addStock error:", e), B(e, "Error al añadir stock");
 		}
-	}));
-	ipcMain.handle("products:removeStock", requireAdmin(async (_, productId, quantity, reasonOrUserId, legacyReason) => {
+	})), r.handle("products:removeStock", J(async (e, t, n, r, i) => {
 		try {
-			const reason = legacyReason ?? (typeof reasonOrUserId === "string" ? reasonOrUserId : void 0);
-			return await $.productService.removeStock(productId, quantity, getSessionUserId(), reason);
-		} catch (error) {
-			logger.error("[Products] removeStock error:", error);
-			return sanitizedCatch(error, "Error al reducir stock");
+			let e = i ?? (typeof r == "string" ? r : void 0);
+			return await K.productService.removeStock(t, n, Y(), e);
+		} catch (e) {
+			return D.error("[Products] removeStock error:", e), B(e, "Error al reducir stock");
 		}
-	}));
-	ipcMain.handle("products:getMovements", requireSession(async (_, productId, limit) => {
+	})), r.handle("products:getMovements", q(async (e, t, n) => {
 		try {
-			return await $.productService.getInventoryMovements(productId, limit);
-		} catch (error) {
-			logger.error("[Products] getMovements error:", error);
-			return sanitizedCatch(error, "Error al obtener movimientos");
+			return await K.productService.getInventoryMovements(t, n);
+		} catch (e) {
+			return D.error("[Products] getMovements error:", e), B(e, "Error al obtener movimientos");
 		}
-	}));
-	/**
-	* DISCOUNTS
-	*/
-	ipcMain.handle("discounts:getAll", requireSession(async (_, activeOnly) => {
+	})), r.handle("discounts:getAll", q(async (e, t) => {
 		try {
-			if (!getCurrentUser()) throw new UnauthorizedError();
-			return await $.discountService.getAllDiscounts(activeOnly);
-		} catch (error) {
-			logger.error("[Discounts] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener descuentos");
+			if (!H()) throw new U();
+			return await K.discountService.getAllDiscounts(t);
+		} catch (e) {
+			return D.error("[Discounts] getAll error:", e), B(e, "Error al obtener descuentos");
 		}
-	}));
-	ipcMain.handle("discounts:getById", requireSession(async (_, id) => {
+	})), r.handle("discounts:getById", q(async (e, t) => {
 		try {
-			if (!getCurrentUser()) throw new UnauthorizedError();
-			return await $.discountService.getDiscountById(id);
-		} catch (error) {
-			logger.error("[Discounts] getById error:", error);
-			return sanitizedCatch(error, "Error al obtener descuento");
+			if (!H()) throw new U();
+			return await K.discountService.getDiscountById(t);
+		} catch (e) {
+			return D.error("[Discounts] getById error:", e), B(e, "Error al obtener descuento");
 		}
-	}));
-	ipcMain.handle("discounts:create", wrapIpc(requireRole("ADMIN")(async (data) => {
-		const parsed = discountSchema.parse(data);
-		return await $.discountService.createDiscount(parsed);
-	})));
-	ipcMain.handle("discounts:update", wrapIpc(requireRole("ADMIN")(async (id, data) => {
-		const parsed = discountSchema.partial().parse(data);
-		return await $.discountService.updateDiscount(id, parsed);
-	})));
-	ipcMain.handle("discounts:delete", wrapIpc(requireRole("ADMIN")(async (id) => {
-		return await $.discountService.deleteDiscount(id);
-	})));
-	ipcMain.handle("discounts:getApplicable", requireSession(async (_, productId, totalAmount) => {
+	})), r.handle("discounts:create", V(G("ADMIN")(async (e) => {
+		let t = Me.parse(e);
+		return await K.discountService.createDiscount(t);
+	}))), r.handle("discounts:update", V(G("ADMIN")(async (e, t) => {
+		let n = Me.partial().parse(t);
+		return await K.discountService.updateDiscount(e, n);
+	}))), r.handle("discounts:delete", V(G("ADMIN")(async (e) => await K.discountService.deleteDiscount(e)))), r.handle("discounts:getApplicable", q(async (e, t, n) => {
 		try {
-			if (!getCurrentUser()) throw new UnauthorizedError();
-			return await $.discountService.getApplicableDiscounts(productId, totalAmount);
-		} catch (error) {
-			logger.error("[Discounts] getApplicable error:", error);
-			return [];
+			if (!H()) throw new U();
+			return await K.discountService.getApplicableDiscounts(t, n);
+		} catch (e) {
+			return D.error("[Discounts] getApplicable error:", e), [];
 		}
-	}));
-	/**
-	* CATEGORIES
-	*/
-	ipcMain.handle("categories:getAll", requireSession(async (_, search) => {
-		return await $.categoryService.getAllCategories(search);
-	}));
-	ipcMain.handle("categories:getById", requireSession(async (_, id) => {
+	})), r.handle("categories:getAll", q(async (e, t) => await K.categoryService.getAllCategories(t))), r.handle("categories:getById", q(async (e, t) => {
 		try {
-			return await $.categoryService.getCategoryById(id);
-		} catch (error) {
-			logger.error("[Categories] getById error:", error);
-			return sanitizedCatch(error, "Error al obtener categoría");
+			return await K.categoryService.getCategoryById(t);
+		} catch (e) {
+			return D.error("[Categories] getById error:", e), B(e, "Error al obtener categoría");
 		}
-	}));
-	ipcMain.handle("categories:create", wrapIpc(requireRole("ADMIN")(async (categoryData) => {
-		return await $.categoryService.createCategory(categoryData, getSessionUserId());
-	}), categorySchema));
-	ipcMain.handle("categories:update", wrapIpc(requireRole("ADMIN")(async (id, categoryData) => {
-		const parsed = categorySchema.parse(categoryData);
-		return await $.categoryService.updateCategory(id, parsed, getSessionUserId());
-	})));
-	ipcMain.handle("categories:delete", wrapIpc(requireRole("ADMIN")(async (id) => {
-		return await $.categoryService.deleteCategory(id, getSessionUserId());
-	})));
-	/**
-	* INVENTORY MOVEMENTS
-	*/
-	ipcMain.handle("movements:getAll", requireAdmin(async () => {
+	})), r.handle("categories:create", V(G("ADMIN")(async (e) => await K.categoryService.createCategory(e, Y())), De)), r.handle("categories:update", V(G("ADMIN")(async (e, t) => {
+		let n = De.parse(t);
+		return await K.categoryService.updateCategory(e, n, Y());
+	}))), r.handle("categories:delete", V(G("ADMIN")(async (e) => await K.categoryService.deleteCategory(e, Y())))), r.handle("movements:getAll", J(async () => {
 		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.prisma.inventoryMovement.findMany({
+			let e = H();
+			if (!e) throw new U();
+			if (e.role !== "ADMIN") throw new W(["ADMIN"]);
+			return await K.prisma.inventoryMovement.findMany({
 				include: { product: { select: {
-					id: true,
-					name: true,
-					sku: true
+					id: !0,
+					name: !0,
+					sku: !0
 				} } },
 				orderBy: { created_at: "desc" },
 				take: 500
 			});
-		} catch (error) {
+		} catch {
 			return [];
 		}
 	}));
 }
 //#endregion
 //#region src/backend/ipc/reportHandlers.ts
-function registerReportHandlers() {
-	ipcMain.handle("reports:generate", wrapIpc(requireRole("ADMIN")(async (raw) => {
-		const startDate = raw.startDate ? new Date(raw.startDate) : void 0;
-		let endDate;
-		if (raw.endDate) {
-			endDate = new Date(raw.endDate);
-			endDate.setHours(23, 59, 59, 999);
-		} else if (startDate) {
-			endDate = new Date(startDate);
-			endDate.setHours(23, 59, 59, 999);
-		}
-		const request = {
-			...raw,
-			startDate,
-			endDate
-		};
-		const buffer = await $.reportService.generateReport(request);
-		const ext = request.format === "pdf" ? "pdf" : "xlsx";
-		const { filePath, canceled } = await dialog.showSaveDialog({
-			defaultPath: `${request.type}-${Date.now()}.${ext}`,
-			filters: request.format === "pdf" ? [{
+function qt() {
+	r.handle("reports:generate", V(G("ADMIN")(async (e) => {
+		let t = e.startDate ? new Date(e.startDate) : void 0, r;
+		e.endDate ? (r = new Date(e.endDate), r.setHours(23, 59, 59, 999)) : t && (r = new Date(t), r.setHours(23, 59, 59, 999));
+		let i = {
+			...e,
+			startDate: t,
+			endDate: r
+		}, a = await K.reportService.generateReport(i), o = i.format === "pdf" ? "pdf" : "xlsx", { filePath: s, canceled: c } = await n.showSaveDialog({
+			defaultPath: `${i.type}-${Date.now()}.${o}`,
+			filters: i.format === "pdf" ? [{
 				name: "PDF",
 				extensions: ["pdf"]
 			}] : [{
@@ -4786,354 +4397,307 @@ function registerReportHandlers() {
 				extensions: ["xlsx"]
 			}]
 		});
-		if (canceled || !filePath) return {
-			success: false,
+		return c || !s ? {
+			success: !1,
 			message: "Cancelado por el usuario"
-		};
-		await fs$2.writeFile(filePath, buffer);
-		return {
-			success: true,
-			path: filePath
-		};
-	})));
-	ipcMain.handle("reports:generateReceipt", wrapIpc(requireRole("ADMIN")(async (saleId) => {
-		const request = {
+		} : (await E.writeFile(s, a), {
+			success: !0,
+			path: s
+		});
+	}))), r.handle("reports:generateReceipt", V(G("ADMIN")(async (e) => {
+		let t = {
 			type: "sale_receipt",
 			format: "pdf",
-			saleId
-		};
-		const buffer = await $.reportService.generateReport(request);
-		const { filePath, canceled } = await dialog.showSaveDialog({
-			defaultPath: `comprobante-${saleId}-${Date.now()}.pdf`,
+			saleId: e
+		}, r = await K.reportService.generateReport(t), { filePath: i, canceled: a } = await n.showSaveDialog({
+			defaultPath: `comprobante-${e}-${Date.now()}.pdf`,
 			filters: [{
 				name: "PDF",
 				extensions: ["pdf"]
 			}]
 		});
-		if (canceled || !filePath) return {
-			success: false,
+		return a || !i ? {
+			success: !1,
 			message: "Cancelado por el usuario"
-		};
-		await fs$2.writeFile(filePath, buffer);
-		return {
-			success: true,
-			path: filePath
-		};
-	})));
-	ipcMain.handle("reports:generateCashClose", wrapIpc(requireRole("ADMIN")(async (registerId) => {
-		const request = {
+		} : (await E.writeFile(i, r), {
+			success: !0,
+			path: i
+		});
+	}))), r.handle("reports:generateCashClose", V(G("ADMIN")(async (e) => {
+		let t = {
 			type: "cash_close",
 			format: "pdf",
-			registerId
-		};
-		const buffer = await $.reportService.generateReport(request);
-		const { filePath, canceled } = await dialog.showSaveDialog({
-			defaultPath: `cierre-caja-${registerId}-${Date.now()}.pdf`,
+			registerId: e
+		}, r = await K.reportService.generateReport(t), { filePath: i, canceled: a } = await n.showSaveDialog({
+			defaultPath: `cierre-caja-${e}-${Date.now()}.pdf`,
 			filters: [{
 				name: "PDF",
 				extensions: ["pdf"]
 			}]
 		});
-		if (canceled || !filePath) return {
-			success: false,
+		return a || !i ? {
+			success: !1,
 			message: "Cancelado por el usuario"
-		};
-		await fs$2.writeFile(filePath, buffer);
-		return {
-			success: true,
-			path: filePath
-		};
+		} : (await E.writeFile(i, r), {
+			success: !0,
+			path: i
+		});
+	}))), r.handle("reports:generatePurchaseInvoice", V(G("ADMIN")(async (e) => {
+		let t = {
+			type: "purchase_invoice",
+			format: "pdf",
+			purchaseId: e
+		}, r = await K.reportService.generateReport(t), { filePath: i, canceled: a } = await n.showSaveDialog({
+			defaultPath: `factura-compra-${e}-${Date.now()}.pdf`,
+			filters: [{
+				name: "PDF",
+				extensions: ["pdf"]
+			}]
+		});
+		return a || !i ? {
+			success: !1,
+			message: "Cancelado por el usuario"
+		} : (await E.writeFile(i, r), {
+			success: !0,
+			path: i
+		});
+	}))), r.handle("reports:generatePaymentReceipt", V(G("ADMIN")(async (e) => {
+		let t = {
+			type: "payment_receipt",
+			format: "pdf",
+			paymentIds: e
+		}, r = await K.reportService.generateReport(t), { filePath: i, canceled: a } = await n.showSaveDialog({
+			defaultPath: `recibo-pago-${Date.now()}.pdf`,
+			filters: [{
+				name: "PDF",
+				extensions: ["pdf"]
+			}]
+		});
+		return a || !i ? {
+			success: !1,
+			message: "Cancelado por el usuario"
+		} : (await E.writeFile(i, r), {
+			success: !0,
+			path: i
+		});
 	})));
 }
 //#endregion
 //#region src/backend/ipc/salesCashHandlers.ts
-function registerSalesCashHandlers() {
-	/**
-	* CASH REGISTERS
-	*/
-	ipcMain.handle("cash:getOpen", requireSession(async () => {
+function Jt() {
+	r.handle("cash:getOpen", q(async () => {
 		try {
-			return await $.cashRegisterService.getOpenRegister();
-		} catch (error) {
+			return await K.cashRegisterService.getOpenRegister();
+		} catch {
 			return null;
 		}
-	}));
-	ipcMain.handle("cash:getAll", requireAdmin(async (_, startDate, endDate) => {
+	})), r.handle("cash:getAll", J(async (e, t, n) => {
 		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.cashRegisterService.getAllRegisters(startDate, endDate);
-		} catch (error) {
-			logger.error("[Cash] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener cajas");
+			let e = H();
+			if (!e) throw new U();
+			if (e.role !== "ADMIN") throw new W(["ADMIN"]);
+			return await K.cashRegisterService.getAllRegisters(t, n);
+		} catch (e) {
+			return D.error("[Cash] getAll error:", e), B(e, "Error al obtener cajas");
 		}
-	}));
-	ipcMain.handle("cash:getDetails", requireAdmin(async (_, id) => {
+	})), r.handle("cash:getDetails", J(async (e, t) => {
 		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.cashRegisterService.getRegisterDetails(id);
-		} catch (error) {
-			logger.error("[Cash] getDetails error:", error);
-			return sanitizedCatch(error, "Error al obtener detalles de caja");
+			let e = H();
+			if (!e) throw new U();
+			if (e.role !== "ADMIN") throw new W(["ADMIN"]);
+			return await K.cashRegisterService.getRegisterDetails(t);
+		} catch (e) {
+			return D.error("[Cash] getDetails error:", e), B(e, "Error al obtener detalles de caja");
 		}
-	}));
-	ipcMain.handle("cash:getDailySummary", requireAdmin(async (_, registerId) => {
+	})), r.handle("cash:getDailySummary", J(async (e, t) => {
 		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.cashRegisterService.getDailySummary(registerId);
-		} catch (error) {
-			logger.error("[Cash] getDailySummary error:", error);
-			return sanitizedCatch(error, "Error al obtener resumen del día");
+			let e = H();
+			if (!e) throw new U();
+			if (e.role !== "ADMIN") throw new W(["ADMIN"]);
+			return await K.cashRegisterService.getDailySummary(t);
+		} catch (e) {
+			return D.error("[Cash] getDailySummary error:", e), B(e, "Error al obtener resumen del día");
 		}
-	}));
-	ipcMain.handle("cash:open", wrapIpc(requireRole("ADMIN")((amount) => $.cashRegisterService.openRegister(amount, getSessionUserId()))));
-	ipcMain.handle("cash:close", wrapIpc(requireRole("ADMIN")((id, amount) => $.cashRegisterService.closeRegister(id, amount, getSessionUserId()))));
-	/**
-	* SALES
-	*/
-	ipcMain.handle("sales:getAll", requireSession(async (_, startDate, endDate, clientId, cashRegisterId) => {
+	})), r.handle("cash:open", V(G("ADMIN")((e) => K.cashRegisterService.openRegister(e, Y())))), r.handle("cash:close", V(G("ADMIN")((e, t) => K.cashRegisterService.closeRegister(e, t, Y())))), r.handle("sales:getAll", q(async (e, t, n, r, i) => {
 		try {
-			return await $.saleService.getAllSales(startDate, endDate, clientId, cashRegisterId);
-		} catch (error) {
-			logger.error("[Sales] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener ventas");
+			return await K.saleService.getAllSales(t, n, r, i);
+		} catch (e) {
+			return D.error("[Sales] getAll error:", e), B(e, "Error al obtener ventas");
 		}
-	}));
-	ipcMain.handle("sales:getToday", requireSession(async () => {
+	})), r.handle("sales:getToday", q(async () => {
 		try {
-			return await $.saleService.getTodaySales();
-		} catch (error) {
-			logger.error("[Sales] getToday error:", error);
-			return sanitizedCatch(error, "Error al obtener ventas del día");
+			return await K.saleService.getTodaySales();
+		} catch (e) {
+			return D.error("[Sales] getToday error:", e), B(e, "Error al obtener ventas del día");
 		}
-	}));
-	ipcMain.handle("sales:getLast", requireSession(async () => {
+	})), r.handle("sales:getLast", q(async () => {
 		try {
-			return await $.saleService.getLastSale();
-		} catch (error) {
-			logger.error("[Sales] getLast error:", error);
-			return null;
+			return await K.saleService.getLastSale();
+		} catch (e) {
+			return D.error("[Sales] getLast error:", e), null;
 		}
-	}));
-	ipcMain.handle("sales:getStats", requireSession(async (_, startDate, endDate) => {
+	})), r.handle("sales:getStats", q(async (e, t, n) => {
 		try {
-			return await $.saleService.getSalesStats(startDate, endDate);
-		} catch (error) {
-			logger.error("[Sales] getStats error:", error);
-			return sanitizedCatch(error, "Error al obtener estadísticas");
+			return await K.saleService.getSalesStats(t, n);
+		} catch (e) {
+			return D.error("[Sales] getStats error:", e), B(e, "Error al obtener estadísticas");
 		}
-	}));
-	ipcMain.handle("sales:getDetails", requireSession(async (_, saleId) => {
+	})), r.handle("sales:getDetails", q(async (e, t) => {
 		try {
-			return await $.saleService.getSaleDetails(saleId);
-		} catch (error) {
-			logger.error("[Sales] getDetails error:", error);
-			return sanitizedCatch(error, "Error al obtener detalles de venta");
+			return await K.saleService.getSaleDetails(t);
+		} catch (e) {
+			return D.error("[Sales] getDetails error:", e), B(e, "Error al obtener detalles de venta");
 		}
-	}));
-	ipcMain.handle("sales:register", wrapIpc(requireSession(async (saleData, itemsData) => $.saleService.registerSale(saleData, itemsData, getSessionUserId())), saleSchema.omit({ items: true })));
-	ipcMain.handle("sales:cancel", requireAdmin(async (_, saleId) => {
+	})), r.handle("sales:register", V(q(async (e, t) => K.saleService.registerSale(e, t, Y())), we.omit({ items: !0 }))), r.handle("sales:cancel", J(async (e, t) => {
 		try {
-			return await $.saleService.cancelSale(saleId, getSessionUserId());
-		} catch (error) {
-			logger.error("[Sales] cancel error:", error);
-			return sanitizedCatch(error, "Error al cancelar venta");
+			return await K.saleService.cancelSale(t, Y());
+		} catch (e) {
+			return D.error("[Sales] cancel error:", e), B(e, "Error al cancelar venta");
 		}
 	}));
 }
 //#endregion
 //#region src/backend/ipc/settingsHandlers.ts
-function registerSettingsHandlers() {
-	ipcMain.handle("settings:getAll", requireSession(async () => {
+function Yt() {
+	r.handle("settings:getAll", q(async () => {
 		try {
-			return await $.settingsService.getSettings();
-		} catch (error) {
-			logger.error("[Settings] getAll error:", error);
-			return sanitizedCatch(error, "Error al obtener configuración");
+			return await K.settingsService.getSettings();
+		} catch (e) {
+			return D.error("[Settings] getAll error:", e), B(e, "Error al obtener configuración");
 		}
-	}));
-	ipcMain.handle("settings:update", requireAdmin(async (_, settings) => {
+	})), r.handle("settings:update", J(async (e, t) => {
 		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			const parsed = settingsSchema.safeParse(settings);
-			if (!parsed.success) return {
-				success: false,
-				message: "Error de validación: " + parsed.error.issues.map((e) => e.message).join(", ")
+			let e = H();
+			if (!e) throw new U();
+			if (e.role !== "ADMIN") throw new W(["ADMIN"]);
+			let n = Ne.safeParse(t);
+			return n.success ? (await K.settingsService.updateSettings(n.data), D.info("Settings saved successfully"), { success: !0 }) : {
+				success: !1,
+				message: "Error de validación: " + n.error.issues.map((e) => e.message).join(", ")
 			};
-			await $.settingsService.updateSettings(parsed.data);
-			logger.info("Settings saved successfully");
-			return { success: true };
-		} catch (error) {
-			logger.error({
-				err: error,
-				settings: Object.keys(settings)
-			}, "[Settings] update error");
-			return sanitizedCatch(error, "Error al guardar configuración");
+		} catch (e) {
+			return D.error({
+				err: e,
+				settings: Object.keys(t)
+			}, "[Settings] update error"), B(e, "Error al guardar configuración");
 		}
-	}));
-	ipcMain.handle("settings:getTax", requireSession(async () => {
+	})), r.handle("settings:getTax", q(async () => {
 		try {
-			return await $.settingsService.getTaxSettings();
-		} catch (error) {
-			logger.error("[Settings] getTax error:", error);
-			return sanitizedCatch(error, "Error al obtener configuración de impuestos");
+			return await K.settingsService.getTaxSettings();
+		} catch (e) {
+			return D.error("[Settings] getTax error:", e), B(e, "Error al obtener configuración de impuestos");
 		}
-	}));
-	ipcMain.handle("settings:updateTax", requireAdmin(async (_, taxRate, taxType, taxIncluded) => {
+	})), r.handle("settings:updateTax", J(async (e, t, n, r) => {
 		try {
-			const user = getCurrentUser();
-			if (!user) throw new UnauthorizedError();
-			if (user.role !== "ADMIN") throw new ForbiddenError(["ADMIN"]);
-			return await $.settingsService.updateTaxSettings(taxRate, taxType, taxIncluded);
-		} catch (error) {
-			logger.error({ err: error }, "[Settings] updateTax error");
-			return sanitizedCatch(error, "Error al guardar configuración de impuestos");
+			let e = H();
+			if (!e) throw new U();
+			if (e.role !== "ADMIN") throw new W(["ADMIN"]);
+			return await K.settingsService.updateTaxSettings(t, n, r);
+		} catch (e) {
+			return D.error({ err: e }, "[Settings] updateTax error"), B(e, "Error al guardar configuración de impuestos");
 		}
 	}));
 }
 //#endregion
 //#region src/backend/ipc/systemHandlers.ts
-function registerSystemHandlers() {
-	ipcMain.handle("dialog:showConfirm", async (_, options) => {
-		return (await dialog.showMessageBox({
-			type: "question",
-			buttons: ["Sí", "No"],
-			defaultId: 0,
-			cancelId: 1,
-			title: options.title || "Confirmación",
-			message: options.message
-		})).response === 0;
-	});
-	ipcMain.handle("health:check", async () => {
+function Xt() {
+	r.handle("dialog:showConfirm", async (e, t) => (await n.showMessageBox({
+		type: "question",
+		buttons: ["Sí", "No"],
+		defaultId: 0,
+		cancelId: 1,
+		title: t.title || "Confirmación",
+		message: t.message
+	})).response === 0), r.handle("health:check", async () => {
 		try {
-			await $.prisma.$queryRaw`SELECT 1`;
-			return {
-				success: true,
+			return await K.prisma.$queryRaw`SELECT 1`, {
+				success: !0,
 				database: "connected",
 				timestamp: (/* @__PURE__ */ new Date()).toISOString()
 			};
-		} catch (error) {
-			logger.error("[Health] Database check failed:", error);
-			return {
-				success: false,
+		} catch (e) {
+			return D.error("[Health] Database check failed:", e), {
+				success: !1,
 				database: "disconnected",
 				timestamp: (/* @__PURE__ */ new Date()).toISOString()
 			};
 		}
-	});
-	ipcMain.handle("dashboard:getStats", requireAdmin(async (_, startDate, endDate) => {
+	}), r.handle("dashboard:getStats", J(async (e, t, n) => {
 		try {
-			return await $.dashboardService.getStats(startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getStats error:", error);
-			return sanitizedCatch(error, "Error al obtener estadísticas del dashboard");
+			return await K.dashboardService.getStats(t, n);
+		} catch (e) {
+			return D.error("[Dashboard] getStats error:", e), B(e, "Error al obtener estadísticas del dashboard");
 		}
-	}));
-	ipcMain.handle("dashboard:getWeeklySales", requireAdmin(async (_, days) => {
+	})), r.handle("dashboard:getWeeklySales", J(async (e, t) => {
 		try {
-			return await $.dashboardService.getWeeklySales(days);
-		} catch (error) {
-			logger.error("[Dashboard] getWeeklySales error:", error);
-			return [];
+			return await K.dashboardService.getWeeklySales(t);
+		} catch (e) {
+			return D.error("[Dashboard] getWeeklySales error:", e), [];
 		}
-	}));
-	ipcMain.handle("dashboard:getLowStock", requireSession(async (_, limit) => {
+	})), r.handle("dashboard:getLowStock", q(async (e, t) => {
 		try {
-			return await $.dashboardService.getLowStockProducts(limit || 50);
-		} catch (error) {
-			logger.error("[Dashboard] getLowStock error:", error);
-			return [];
+			return await K.dashboardService.getLowStockProducts(t || 50);
+		} catch (e) {
+			return D.error("[Dashboard] getLowStock error:", e), [];
 		}
-	}));
-	ipcMain.handle("dashboard:getSalesByPayment", requireAdmin(async (_, startDate, endDate) => {
+	})), r.handle("dashboard:getSalesByPayment", J(async (e, t, n) => {
 		try {
-			return await $.dashboardService.getSalesByPaymentMethod(startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getSalesByPayment error:", error);
-			return [];
+			return await K.dashboardService.getSalesByPaymentMethod(t, n);
+		} catch (e) {
+			return D.error("[Dashboard] getSalesByPayment error:", e), [];
 		}
-	}));
-	ipcMain.handle("dashboard:getTopProducts", requireAdmin(async (_, limit, startDate, endDate) => {
+	})), r.handle("dashboard:getTopProducts", J(async (e, t, n, r) => {
 		try {
-			return await $.dashboardService.getTopProducts(limit, startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getTopProducts error:", error);
-			return [];
+			return await K.dashboardService.getTopProducts(t, n, r);
+		} catch (e) {
+			return D.error("[Dashboard] getTopProducts error:", e), [];
 		}
-	}));
-	ipcMain.handle("dashboard:getTopClients", requireAdmin(async (_, limit, startDate, endDate) => {
+	})), r.handle("dashboard:getTopClients", J(async (e, t, n, r) => {
 		try {
-			return await $.dashboardService.getTopClients(limit, startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getTopClients error:", error);
-			return [];
+			return await K.dashboardService.getTopClients(t, n, r);
+		} catch (e) {
+			return D.error("[Dashboard] getTopClients error:", e), [];
 		}
-	}));
-	ipcMain.handle("dashboard:getSalesByHour", requireAdmin(async (_, startDate, endDate) => {
+	})), r.handle("dashboard:getSalesByHour", J(async (e, t, n) => {
 		try {
-			return await $.dashboardService.getSalesByHour(startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getSalesByHour error:", error);
-			return [];
+			return await K.dashboardService.getSalesByHour(t, n);
+		} catch (e) {
+			return D.error("[Dashboard] getSalesByHour error:", e), [];
 		}
-	}));
-	ipcMain.handle("dashboard:getCashSummary", requireAdmin(async (_, startDate, endDate) => {
+	})), r.handle("dashboard:getCashSummary", J(async (e, t, n) => {
 		try {
-			return await $.dashboardService.getCashRegisterSummary(startDate, endDate);
-		} catch (error) {
-			logger.error("[Dashboard] getCashSummary error:", error);
-			return sanitizedCatch(error, "Error al obtener resumen de caja");
+			return await K.dashboardService.getCashRegisterSummary(t, n);
+		} catch (e) {
+			return D.error("[Dashboard] getCashSummary error:", e), B(e, "Error al obtener resumen de caja");
 		}
-	}));
-	ipcMain.handle("dashboard:getInventoryMetrics", requireAdmin(async () => {
+	})), r.handle("dashboard:getInventoryMetrics", J(async () => {
 		try {
-			return await $.dashboardService.getInventoryMetrics();
-		} catch (error) {
-			logger.error("[Dashboard] getInventoryMetrics error:", error);
-			return sanitizedCatch(error, "Error al obtener métricas de inventario");
+			return await K.dashboardService.getInventoryMetrics();
+		} catch (e) {
+			return D.error("[Dashboard] getInventoryMetrics error:", e), B(e, "Error al obtener métricas de inventario");
 		}
-	}));
-	ipcMain.handle("dashboard:invalidateCache", requireAdmin(async () => {
+	})), r.handle("dashboard:invalidateCache", J(async () => {
 		try {
-			$.dashboardService.invalidateCache();
-			return { success: true };
-		} catch (error) {
-			logger.error("[Dashboard] invalidateCache error:", error);
-			return sanitizedCatch(error, "Error al limpiar caché");
+			return K.dashboardService.invalidateCache(), { success: !0 };
+		} catch (e) {
+			return D.error("[Dashboard] invalidateCache error:", e), B(e, "Error al limpiar caché");
 		}
 	}));
 }
 //#endregion
 //#region src/backend/ipc.ts
-function setupIpcHandlers() {
-	registerSystemHandlers();
-	registerSettingsHandlers();
-	registerSalesCashHandlers();
-	registerAuthSetupHandlers();
-	registerCatalogHandlers();
-	registerAdministrationHandlers();
-	registerReportHandlers();
+function Zt() {
+	Xt(), Yt(), Jt(), Gt(), Kt(), Wt(), Ut(), qt();
 }
 //#endregion
 //#region src/backend/utils/discountExpirationMigration.ts
-async function addDiscountExpiryColumn(prisma) {
-	const columns = await prisma.$queryRawUnsafe("PRAGMA table_info(\"discounts\")");
-	if (!Array.isArray(columns) || columns.length === 0) return false;
-	if (columns.some((column) => typeof column === "object" && column !== null && "name" in column && column.name === "expires_at")) return false;
-	await prisma.$executeRawUnsafe("ALTER TABLE \"discounts\" ADD COLUMN \"expires_at\" DATETIME");
-	return true;
+async function Qt(e) {
+	let t = await e.$queryRawUnsafe("PRAGMA table_info(\"discounts\")");
+	return !Array.isArray(t) || t.length === 0 || t.some((e) => typeof e == "object" && !!e && "name" in e && e.name === "expires_at") ? !1 : (await e.$executeRawUnsafe("ALTER TABLE \"discounts\" ADD COLUMN \"expires_at\" DATETIME"), !0);
 }
 //#endregion
 //#region src/backend/utils/exactMoneyMigration.ts
-var migrationVersion = "20261222140000_exact_money";
-var moneyFields = [
+var $t = "20261222140000_exact_money", en = [
 	{
 		table: "products",
 		column: "price_purchase",
@@ -5210,8 +4774,18 @@ var moneyFields = [
 		scale: "money"
 	},
 	{
+		table: "purchases",
+		column: "paid_amount",
+		scale: "money"
+	},
+	{
 		table: "purchase_items",
 		column: "unit_cost",
+		scale: "money"
+	},
+	{
+		table: "supplier_payments",
+		column: "amount",
 		scale: "money"
 	},
 	{
@@ -5231,463 +4805,370 @@ var moneyFields = [
 		scale: "discount",
 		discriminator: "discount_type"
 	}
-];
-var tableNames = [...new Set(moneyFields.map(({ table }) => table))];
-function quoteIdentifier(identifier) {
-	return `"${identifier.replaceAll("\"", "\"\"")}"`;
+], tn = [...new Set(en.map(({ table: e }) => e))];
+function X(e) {
+	return `"${e.replaceAll("\"", "\"\"")}"`;
 }
-function splitSqlStatements$1(sql) {
-	const statements = [];
-	let current = "";
-	let inString = false;
-	let stringChar = "";
-	for (let i = 0; i < sql.length; i++) {
-		const character = sql[i];
-		const next = sql[i + 1] ?? "";
-		if (inString) {
-			current += character;
-			if (character === stringChar && sql[i - 1] !== "\\") inString = false;
+function nn(e) {
+	let t = [], n = "", r = !1, i = "";
+	for (let a = 0; a < e.length; a++) {
+		let o = e[a], s = e[a + 1] ?? "";
+		if (r) {
+			n += o, o === i && e[a - 1] !== "\\" && (r = !1);
 			continue;
 		}
-		if (character === "-" && next === "-") {
-			while (i < sql.length && sql[i] !== "\n") i++;
+		if (o === "-" && s === "-") {
+			for (; a < e.length && e[a] !== "\n";) a++;
 			continue;
 		}
-		if (character === "'" || character === "\"") {
-			inString = true;
-			stringChar = character;
-			current += character;
+		if (o === "'" || o === "\"") {
+			r = !0, i = o, n += o;
 			continue;
 		}
-		if (character === ";") {
-			if (current.trim()) statements.push(current.trim());
-			current = "";
+		if (o === ";") {
+			n.trim() && t.push(n.trim()), n = "";
 			continue;
 		}
-		current += character;
+		n += o;
 	}
-	if (current.trim()) statements.push(current.trim());
-	return statements;
+	return n.trim() && t.push(n.trim()), t;
 }
-async function getRows(client, query) {
-	const result = await client.$queryRawUnsafe(query);
-	return Array.isArray(result) ? result : [];
+async function Z(e, t) {
+	let n = await e.$queryRawUnsafe(t);
+	return Array.isArray(n) ? n : [];
 }
-async function getColumnTypes(client) {
-	const types = /* @__PURE__ */ new Map();
-	for (const table of tableNames) {
-		const rows = await getRows(client, `PRAGMA table_info(${quoteIdentifier(table)})`);
-		for (const row of rows) if (typeof row.name === "string" && typeof row.type === "string") types.set(`${table}.${row.name}`, row.type.toUpperCase());
+async function rn(e) {
+	let t = /* @__PURE__ */ new Map();
+	for (let n of tn) {
+		let r = await Z(e, `PRAGMA table_info(${X(n)})`);
+		for (let e of r) typeof e.name == "string" && typeof e.type == "string" && t.set(`${n}.${e.name}`, e.type.toUpperCase());
 	}
-	return types;
+	return t;
 }
-function fieldValueToInteger(value, scale, type) {
-	return scale === "percent" || scale === "discount" && type === "PERCENTAGE" ? toScaledPercent(value) : toMinorUnits(value);
+function an(e, t, n) {
+	return t === "percent" || t === "discount" && n === "PERCENTAGE" ? de(e) : P(e);
 }
-var migrationTables = /* @__PURE__ */ new Map([
+var on = /* @__PURE__ */ new Map([
 	["__money_products", "products"],
 	["__money_cash_registers", "cash_registers"],
 	["__money_sales", "sales"],
 	["__money_sale_items", "sale_items"],
 	["__money_purchases", "purchases"],
 	["__money_purchase_items", "purchase_items"],
+	["__money_supplier_payments", "supplier_payments"],
 	["__money_discounts", "discounts"]
 ]);
-async function copyTableWithExactMoney(client, targetTable, sourceTable) {
-	const rows = await getRows(client, `SELECT * FROM ${quoteIdentifier(sourceTable)}`);
-	if (rows.length === 0) return;
-	const columns = (await getRows(client, `PRAGMA table_info(${quoteIdentifier(targetTable)})`)).map((column) => column.name).filter((name) => typeof name === "string");
-	const tableFields = new Map(moneyFields.filter((field) => field.table === sourceTable).map((field) => [field.column, field]));
-	const placeholders = `(${columns.map(() => "?").join(", ")})`;
-	const batchSize = 20;
-	for (let offset = 0; offset < rows.length; offset += batchSize) {
-		const batch = rows.slice(offset, offset + batchSize);
-		const values = batch.flatMap((row) => columns.map((column) => {
-			const original = row[column];
-			if (original === null || original === void 0) return null;
-			const field = tableFields.get(column);
-			if (field && typeof original === "number") {
-				const discriminator = field.discriminator ? row[field.discriminator] : void 0;
-				return fieldValueToInteger(original, field.scale, discriminator);
+async function sn(e, t, n) {
+	let r = await Z(e, `SELECT * FROM ${X(n)}`);
+	if (r.length === 0) return;
+	let i = (await Z(e, `PRAGMA table_info(${X(t)})`)).map((e) => e.name).filter((e) => typeof e == "string"), a = new Map(en.filter((e) => e.table === n).map((e) => [e.column, e])), o = `(${i.map(() => "?").join(", ")})`;
+	for (let n = 0; n < r.length; n += 20) {
+		let s = r.slice(n, n + 20), c = s.flatMap((e) => i.map((t) => {
+			let n = e[t];
+			if (n == null) return null;
+			let r = a.get(t);
+			if (r && typeof n == "number") {
+				let t = r.discriminator ? e[r.discriminator] : void 0;
+				return an(n, r.scale, t);
 			}
-			return original instanceof Date ? original.toISOString() : original;
-		}));
-		const sql = `INSERT INTO ${quoteIdentifier(targetTable)} (${columns.map(quoteIdentifier).join(", ")}) VALUES ${batch.map(() => placeholders).join(", ")}`;
-		await client.$executeRawUnsafe(sql, ...values);
+			return n instanceof Date ? n.toISOString() : n;
+		})), l = `INSERT INTO ${X(t)} (${i.map(X).join(", ")}) VALUES ${s.map(() => o).join(", ")}`;
+		await e.$executeRawUnsafe(l, ...c);
 	}
 }
-async function validateLegacyData(client) {
-	let roundedValues = 0;
-	const rowCounts = /* @__PURE__ */ new Map();
-	for (const table of tableNames) {
-		const rows = await getRows(client, `SELECT COUNT(*) AS count FROM ${quoteIdentifier(table)}`);
-		rowCounts.set(table, Number(rows[0]?.count ?? 0));
+async function cn(e) {
+	let t = 0, n = /* @__PURE__ */ new Map();
+	for (let t of tn) {
+		let r = await Z(e, `SELECT COUNT(*) AS count FROM ${X(t)}`);
+		n.set(t, Number(r[0]?.count ?? 0));
 	}
-	for (const field of moneyFields) {
-		const discriminatorSelection = field.discriminator ? `, ${quoteIdentifier(field.discriminator)} AS discriminator` : "";
-		const rows = await getRows(client, `SELECT ${quoteIdentifier(field.column)} AS value${discriminatorSelection} FROM ${quoteIdentifier(field.table)} WHERE ${quoteIdentifier(field.column)} IS NOT NULL`);
-		for (const row of rows) {
-			const value = row.value;
-			if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`El valor ${field.table}.${field.column} no es un número finito; la migración fue cancelada.`);
-			const minorUnits = fieldValueToInteger(value, field.scale, row.discriminator);
-			if (minorUnits > BigInt(Number.MAX_SAFE_INTEGER) || minorUnits < BigInt(Number.MIN_SAFE_INTEGER)) throw new Error(`El valor ${field.table}.${field.column} excede el rango seguro; la migración fue cancelada.`);
-			if ((field.scale === "percent" || field.scale === "discount" && row.discriminator === "PERCENTAGE" ? Number(minorUnits) / 1e6 : fromMinorUnits(minorUnits)) !== value) roundedValues++;
+	for (let n of en) {
+		let r = n.discriminator ? `, ${X(n.discriminator)} AS discriminator` : "", i = await Z(e, `SELECT ${X(n.column)} AS value${r} FROM ${X(n.table)} WHERE ${X(n.column)} IS NOT NULL`);
+		for (let e of i) {
+			let r = e.value;
+			if (typeof r != "number" || !Number.isFinite(r)) throw Error(`El valor ${n.table}.${n.column} no es un número finito; la migración fue cancelada.`);
+			let i = an(r, n.scale, e.discriminator);
+			if (i > BigInt(2 ** 53 - 1) || i < BigInt(-(2 ** 53 - 1))) throw Error(`El valor ${n.table}.${n.column} excede el rango seguro; la migración fue cancelada.`);
+			(n.scale === "percent" || n.scale === "discount" && e.discriminator === "PERCENTAGE" ? Number(i) / 1e6 : F(i)) !== r && t++;
 		}
 	}
 	return {
-		roundedValues,
-		rowCounts
+		roundedValues: t,
+		rowCounts: n
 	};
 }
-async function createConsistentBackup(client) {
-	const databaseFile = (await getRows(client, "PRAGMA database_list")).find((database) => database.name === "main")?.file;
-	if (typeof databaseFile !== "string" || !databaseFile) throw new Error("No se pudo determinar la ruta SQLite para crear una copia previa a la migración monetaria.");
-	const backupPath = path$1.join(path$1.dirname(databaseFile), `${path$1.basename(databaseFile)}.pre-money-${Date.now()}.sqlite3`);
-	if (fs$1.existsSync(backupPath)) throw new Error("Ya existe la ruta de respaldo previa a la migración monetaria.");
-	const escapedPath = backupPath.replaceAll("'", "''");
-	await client.$executeRawUnsafe(`VACUUM INTO '${escapedPath}'`);
-	return backupPath;
+async function ln(e) {
+	let t = (await Z(e, "PRAGMA database_list")).find((e) => e.name === "main")?.file;
+	if (typeof t != "string" || !t) throw Error("No se pudo determinar la ruta SQLite para crear una copia previa a la migración monetaria.");
+	let n = ne.join(ne.dirname(t), `${ne.basename(t)}.pre-money-${Date.now()}.sqlite3`);
+	if (ee.existsSync(n)) throw Error("Ya existe la ruta de respaldo previa a la migración monetaria.");
+	let r = n.replaceAll("'", "''");
+	return await e.$executeRawUnsafe(`VACUUM INTO '${r}'`), n;
 }
-async function migrateExactMoneyColumns(client, migrationSql, createBackup = createConsistentBackup) {
-	if ((await getRows(client, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '__app_migrations'`)).length > 0) {
-		if ((await getRows(client, `SELECT version FROM "__app_migrations" WHERE version = '${migrationVersion}'`)).length > 0) return { applied: false };
-	}
-	const columnTypes = await getColumnTypes(client);
-	const expectedColumns = moneyFields.map((field) => `${field.table}.${field.column}`);
-	const missingColumns = expectedColumns.filter((column) => !columnTypes.has(column));
-	if (missingColumns.length > 0) throw new Error(`La base no tiene todas las columnas requeridas para C-17: ${missingColumns.join(", ")}.`);
-	const legacyColumns = expectedColumns.filter((column) => /^(REAL|FLOAT|DOUBLE)/.test(columnTypes.get(column) ?? ""));
-	const exactColumns = expectedColumns.filter((column) => /^(INTEGER|BIGINT)/.test(columnTypes.get(column) ?? ""));
-	if (legacyColumns.length === 0 && exactColumns.length === expectedColumns.length) {
-		await client.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "__app_migrations" ("version" TEXT NOT NULL PRIMARY KEY, "applied_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
-		await client.$executeRawUnsafe(`INSERT OR IGNORE INTO "__app_migrations" ("version") VALUES ('${migrationVersion}')`);
-		return { applied: false };
-	}
-	if (legacyColumns.length !== expectedColumns.length) throw new Error("La base tiene tipos monetarios mixtos o no reconocidos; C-17 no modificó los datos.");
-	const validation = await validateLegacyData(client);
-	const backupPath = await createBackup(client);
-	const statements = splitSqlStatements$1(migrationSql);
-	if (statements.length === 0) throw new Error("La migración C-17 no contiene sentencias SQL.");
-	let transactionStarted = false;
-	await client.$executeRawUnsafe("PRAGMA foreign_keys = OFF");
+async function un(e, t, n = ln) {
+	if ((await Z(e, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '__app_migrations'")).length > 0 && (await Z(e, `SELECT version FROM "__app_migrations" WHERE version = '${$t}'`)).length > 0) return { applied: !1 };
+	let r = await rn(e), i = en.map((e) => `${e.table}.${e.column}`), a = i.filter((e) => !r.has(e));
+	if (a.length > 0) throw Error(`La base no tiene todas las columnas requeridas para C-17: ${a.join(", ")}.`);
+	let o = i.filter((e) => /^(REAL|FLOAT|DOUBLE)/.test(r.get(e) ?? "")), s = i.filter((e) => /^(INTEGER|BIGINT)/.test(r.get(e) ?? ""));
+	if (o.length === 0 && s.length === i.length) return await e.$executeRawUnsafe("CREATE TABLE IF NOT EXISTS \"__app_migrations\" (\"version\" TEXT NOT NULL PRIMARY KEY, \"applied_at\" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)"), await e.$executeRawUnsafe(`INSERT OR IGNORE INTO "__app_migrations" ("version") VALUES ('${$t}')`), { applied: !1 };
+	if (o.length !== i.length) throw Error("La base tiene tipos monetarios mixtos o no reconocidos; C-17 no modificó los datos.");
+	let c = await cn(e), l = await n(e), u = nn(t);
+	if (u.length === 0) throw Error("La migración C-17 no contiene sentencias SQL.");
+	let d = !1;
+	await e.$executeRawUnsafe("PRAGMA foreign_keys = OFF");
 	try {
-		await client.$executeRawUnsafe("BEGIN IMMEDIATE");
-		transactionStarted = true;
-		for (const statement of statements) {
-			const insertTarget = /^INSERT INTO "([^"]+)"/i.exec(statement)?.[1];
-			const sourceTable = insertTarget ? migrationTables.get(insertTarget) : void 0;
-			if (insertTarget && sourceTable) {
-				await copyTableWithExactMoney(client, insertTarget, sourceTable);
+		await e.$executeRawUnsafe("BEGIN IMMEDIATE"), d = !0;
+		for (let t of u) {
+			let n = /^INSERT INTO "([^"]+)"/i.exec(t)?.[1], r = n ? on.get(n) : void 0;
+			if (n && r) {
+				await sn(e, n, r);
 				continue;
 			}
-			await client.$executeRawUnsafe(statement);
+			await e.$executeRawUnsafe(t);
 		}
-		const foreignKeyViolations = await getRows(client, "PRAGMA foreign_key_check");
-		if (foreignKeyViolations.length > 0) throw new Error(`La migración produciría ${foreignKeyViolations.length} relaciones inválidas.`);
-		const updatedTypes = await getColumnTypes(client);
-		const invalidColumns = expectedColumns.filter((column) => !/^INTEGER$/.test(updatedTypes.get(column) ?? ""));
-		if (invalidColumns.length > 0) throw new Error(`La migración no convirtió estas columnas a INTEGER: ${invalidColumns.join(", ")}.`);
-		for (const table of tableNames) {
-			const rows = await getRows(client, `SELECT COUNT(*) AS count FROM ${quoteIdentifier(table)}`);
-			if (Number(rows[0]?.count ?? 0) !== validation.rowCounts.get(table)) throw new Error(`Cambió el número de filas de ${table} durante la conversión.`);
+		let t = await Z(e, "PRAGMA foreign_key_check");
+		if (t.length > 0) throw Error(`La migración produciría ${t.length} relaciones inválidas.`);
+		let n = await rn(e), r = i.filter((e) => !/^INTEGER$/.test(n.get(e) ?? ""));
+		if (r.length > 0) throw Error(`La migración no convirtió estas columnas a INTEGER: ${r.join(", ")}.`);
+		for (let t of tn) {
+			let n = await Z(e, `SELECT COUNT(*) AS count FROM ${X(t)}`);
+			if (Number(n[0]?.count ?? 0) !== c.rowCounts.get(t)) throw Error(`Cambió el número de filas de ${t} durante la conversión.`);
 		}
-		await client.$executeRawUnsafe("COMMIT");
-		transactionStarted = false;
-		return {
-			applied: true,
-			backupPath,
-			roundedValues: validation.roundedValues
+		return await e.$executeRawUnsafe("COMMIT"), d = !1, {
+			applied: !0,
+			backupPath: l,
+			roundedValues: c.roundedValues
 		};
-	} catch (error) {
-		if (transactionStarted) await client.$executeRawUnsafe("ROLLBACK");
-		throw error;
+	} catch (t) {
+		throw d && await e.$executeRawUnsafe("ROLLBACK"), t;
 	} finally {
-		await client.$executeRawUnsafe("PRAGMA foreign_keys = ON");
+		await e.$executeRawUnsafe("PRAGMA foreign_keys = ON");
 	}
 }
 //#endregion
 //#region src/backend/utils/migrationRunner.ts
-var exactMoneyMigrationName = "20261222140000_exact_money";
-/**
-* Split a SQL script into individual statements.
-* Handles multi-line CREATE TABLE, comments, and trailing semicolons.
-*/
-function splitSqlStatements(sql) {
-	const statements = [];
-	let current = "";
-	let inString = false;
-	let stringChar = "";
-	for (let i = 0; i < sql.length; i++) {
-		const ch = sql[i];
-		const next = sql[i + 1] || "";
-		if (inString) {
-			current += ch;
-			if (ch === stringChar && sql[i - 1] !== "\\") inString = false;
-			continue;
-		}
-		if (ch === "-" && next === "-") {
-			while (i < sql.length && sql[i] !== "\n") i++;
-			continue;
-		}
-		if (ch === "/" && next === "*") {
-			i += 2;
-			while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
-			i += 2;
-			continue;
-		}
-		if (ch === "'" || ch === "\"") {
-			inString = true;
-			stringChar = ch;
-			current += ch;
-			continue;
-		}
-		if (ch === ";") {
-			const trimmed = current.trim();
-			if (trimmed) statements.push(trimmed);
-			current = "";
-			continue;
-		}
-		current += ch;
-	}
-	const trimmed = current.trim();
-	if (trimmed) statements.push(trimmed);
-	return statements;
+var dn = "20261222140000_exact_money";
+async function fn(e) {
+	let t = await e.$queryRawUnsafe("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '__app_migrations'");
+	if (!Array.isArray(t) || t.length === 0) return !1;
+	let n = await e.$queryRawUnsafe(`SELECT version FROM "__app_migrations" WHERE version = '${dn}'`);
+	return Array.isArray(n) && n.length > 0;
 }
-/**
-* Locate the schema.sql file.
-*/
-function findSchemaSql() {
-	const candidates = [];
-	if (app.isPackaged) {
-		candidates.push(path.join(process.resourcesPath, "prisma", "schema.sql"));
-		candidates.push(path.join(process.resourcesPath, "schema.sql"));
+async function pn(e) {
+	let t = await fn(e) ? "INTEGER" : "REAL", n = await e.$queryRawUnsafe("PRAGMA table_info(\"purchases\")");
+	Array.isArray(n) && n.some((e) => e.name === "paid_amount") || await e.$executeRawUnsafe(`ALTER TABLE "purchases" ADD COLUMN "paid_amount" ${t} NOT NULL DEFAULT 0`), await e.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "supplier_payments" (
+      "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+      "supplier_id" INTEGER NOT NULL,
+      "purchase_id" INTEGER,
+      "amount" ${t} NOT NULL,
+      "note" TEXT,
+      "created_by" INTEGER,
+      "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updated_at" DATETIME NOT NULL
+    )
+  `), await e.$executeRawUnsafe("CREATE INDEX IF NOT EXISTS \"supplier_payments_supplier_id_idx\" ON \"supplier_payments\" (\"supplier_id\")"), await e.$executeRawUnsafe("CREATE INDEX IF NOT EXISTS \"supplier_payments_purchase_id_idx\" ON \"supplier_payments\" (\"purchase_id\")"), await e.$executeRawUnsafe("CREATE INDEX IF NOT EXISTS \"supplier_payments_created_at_idx\" ON \"supplier_payments\" (\"created_at\")");
+}
+function mn(e) {
+	let t = [], n = "", r = !1, i = "";
+	for (let a = 0; a < e.length; a++) {
+		let o = e[a], s = e[a + 1] || "";
+		if (r) {
+			n += o, o === i && e[a - 1] !== "\\" && (r = !1);
+			continue;
+		}
+		if (o === "-" && s === "-") {
+			for (; a < e.length && e[a] !== "\n";) a++;
+			continue;
+		}
+		if (o === "/" && s === "*") {
+			for (a += 2; a < e.length && !(e[a] === "*" && e[a + 1] === "/");) a++;
+			a += 2;
+			continue;
+		}
+		if (o === "'" || o === "\"") {
+			r = !0, i = o, n += o;
+			continue;
+		}
+		if (o === ";") {
+			let e = n.trim();
+			e && t.push(e), n = "";
+			continue;
+		}
+		n += o;
 	}
+	let a = n.trim();
+	return a && t.push(a), t;
+}
+function hn() {
+	let e = [];
+	t.isPackaged && (e.push(a.join(process.resourcesPath, "prisma", "schema.sql")), e.push(a.join(process.resourcesPath, "schema.sql")));
 	try {
-		const currentDir = path.dirname(fileURLToPath(import.meta.url));
-		candidates.push(path.join(currentDir, "..", "..", "..", "prisma", "schema.sql"));
-		candidates.push(path.join(process.cwd(), "prisma", "schema.sql"));
+		let t = a.dirname(T(import.meta.url));
+		e.push(a.join(t, "..", "..", "..", "prisma", "schema.sql")), e.push(a.join(process.cwd(), "prisma", "schema.sql"));
 	} catch {}
-	for (const candidate of candidates) if (fs.existsSync(candidate)) return candidate;
+	for (let t of e) if (o.existsSync(t)) return t;
 	return null;
 }
-function findExactMoneyMigrationSql() {
-	const candidates = [];
-	if (app.isPackaged) candidates.push(path.join(process.resourcesPath, "prisma", "migrations", exactMoneyMigrationName, "migration.sql"));
+function gn() {
+	let e = [];
+	t.isPackaged && e.push(a.join(process.resourcesPath, "prisma", "migrations", dn, "migration.sql"));
 	try {
-		const currentDir = path.dirname(fileURLToPath(import.meta.url));
-		candidates.push(path.join(currentDir, "..", "..", "..", "prisma", "migrations", exactMoneyMigrationName, "migration.sql"));
-		candidates.push(path.join(process.cwd(), "prisma", "migrations", exactMoneyMigrationName, "migration.sql"));
+		let t = a.dirname(T(import.meta.url));
+		e.push(a.join(t, "..", "..", "..", "prisma", "migrations", dn, "migration.sql")), e.push(a.join(process.cwd(), "prisma", "migrations", dn, "migration.sql"));
 	} catch {}
-	return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
+	return e.find((e) => o.existsSync(e)) ?? null;
 }
-/**
-* Check if the database appears to have been initialized
-* by checking for the existence of core tables.
-*/
-async function isDatabaseInitialized(prisma) {
+async function _n(e) {
 	try {
-		const result = await prisma.$queryRawUnsafe(`SELECT name FROM sqlite_master WHERE type='table' AND name='users'`);
-		return Array.isArray(result) && result.length > 0;
+		let t = await e.$queryRawUnsafe("SELECT name FROM sqlite_master WHERE type='table' AND name='users'");
+		return Array.isArray(t) && t.length > 0;
 	} catch {
-		return false;
+		return !1;
 	}
 }
-/**
-* Run the full schema DDL against the database.
-* Creates all tables, indexes, and constraints from schema.sql.
-*/
-async function runMigrations(prisma) {
-	if (await isDatabaseInitialized(prisma)) try {
-		let applied = await addDiscountExpiryColumn(prisma);
-		if (applied) logger.info("Applied discount expiration migration");
-		const migrationPath = findExactMoneyMigrationSql();
-		if (!migrationPath) throw new Error("Exact-money migration SQL not found");
-		const moneyMigration = await migrateExactMoneyColumns(prisma, fs.readFileSync(migrationPath, "utf-8"));
-		if (moneyMigration.applied) {
-			applied = true;
-			logger.info({
-				backupPath: moneyMigration.backupPath,
-				roundedValues: moneyMigration.roundedValues
-			}, "Applied exact-money migration");
-		}
-		return { applied };
-	} catch (err) {
-		const msg = `Incremental migration failed: ${err.message || err}`;
-		logger.error(msg);
-		return {
-			applied: false,
-			error: msg
+async function vn(e) {
+	if (await _n(e)) try {
+		let t = await Qt(e);
+		t && D.info("Applied discount expiration migration"), await pn(e);
+		let n = gn();
+		if (!n) throw Error("Exact-money migration SQL not found");
+		let r = await un(e, o.readFileSync(n, "utf-8"));
+		return r.applied && (t = !0, D.info({
+			backupPath: r.backupPath,
+			roundedValues: r.roundedValues
+		}, "Applied exact-money migration")), { applied: t };
+	} catch (e) {
+		let t = `Incremental migration failed: ${e.message || e}`;
+		return D.error(t), {
+			applied: !1,
+			error: t
 		};
 	}
-	const schemaPath = findSchemaSql();
-	if (!schemaPath) {
-		const msg = "schema.sql not found in any expected location";
-		logger.error(msg);
-		return {
-			applied: false,
-			error: msg
+	let t = hn();
+	if (!t) {
+		let e = "schema.sql not found in any expected location";
+		return D.error(e), {
+			applied: !1,
+			error: e
 		};
 	}
-	logger.info(`Loading schema from ${schemaPath}`);
-	const statements = splitSqlStatements(fs.readFileSync(schemaPath, "utf-8"));
-	logger.info(`Found ${statements.length} SQL statements to execute`);
-	for (let i = 0; i < statements.length; i++) {
-		const stmt = statements[i];
+	D.info(`Loading schema from ${t}`);
+	let n = mn(o.readFileSync(t, "utf-8"));
+	D.info(`Found ${n.length} SQL statements to execute`);
+	for (let t = 0; t < n.length; t++) {
+		let r = n[t];
 		try {
-			await prisma.$executeRawUnsafe(stmt);
-		} catch (err) {
-			if (err.message && err.message.includes("already exists")) {
-				logger.info(`Skipping statement ${i + 1} (already exists): ${stmt.slice(0, 60)}...`);
+			await e.$executeRawUnsafe(r);
+		} catch (e) {
+			if (e.message && e.message.includes("already exists")) {
+				D.info(`Skipping statement ${t + 1} (already exists): ${r.slice(0, 60)}...`);
 				continue;
 			}
-			const msg = `Migration failed at statement ${i + 1}: ${err.message || err}`;
-			logger.error(msg);
-			logger.error(`SQL: ${stmt.slice(0, 200)}`);
-			return {
-				applied: false,
-				error: msg
+			let n = `Migration failed at statement ${t + 1}: ${e.message || e}`;
+			return D.error(n), D.error(`SQL: ${r.slice(0, 200)}`), {
+				applied: !1,
+				error: n
 			};
 		}
 	}
-	logger.info("Schema applied successfully!");
+	D.info("Schema applied successfully!");
 	try {
-		await prisma.$disconnect();
-		await prisma.$connect();
-		logger.info("Prisma connection refreshed");
+		await e.$disconnect(), await e.$connect(), D.info("Prisma connection refreshed");
 	} catch (e) {
-		logger.error({ err: e }, "Failed to refresh Prisma connection");
-		return {
-			applied: true,
+		return D.error({ err: e }, "Failed to refresh Prisma connection"), {
+			applied: !0,
 			error: "Migrations applied but failed to refresh connection"
 		};
 	}
-	return { applied: true };
+	return { applied: !0 };
 }
 //#endregion
 //#region src/backend/index.ts
-setupProductionEnv();
-var container = buildContainer(new PrismaClient({ adapter: new PrismaBetterSqlite3({ url: process.env.DATABASE_URL }) }));
-setContainer(container);
-var __dirname = path.dirname(fileURLToPath(import.meta.url));
-process.env.DIST = path.join(__dirname, "../dist");
-process.env.VITE_PUBLIC = app.isPackaged ? process.env.DIST : path.join(process.env.DIST, "../public");
-var win = null;
-var VITE_DEV_SERVER_URL = process.env["VITE_DEV_SERVER_URL"];
-async function createWindow() {
-	win = new BrowserWindow({
+var { PrismaClient: yn } = c, bn = a.dirname(T(import.meta.url)), Q = null;
+process.env.DIST = a.join(bn, "../dist"), process.env.VITE_PUBLIC = t.isPackaged ? process.env.DIST : a.join(process.env.DIST, "../public");
+var $ = null, xn = process.env.VITE_DEV_SERVER_URL;
+async function Sn() {
+	$ = new e({
 		width: 1200,
 		height: 800,
 		minWidth: 900,
 		minHeight: 600,
-		icon: path.join(process.env.VITE_PUBLIC, "favicon.ico"),
+		icon: a.join(process.env.VITE_PUBLIC, "favicon.ico"),
 		webPreferences: {
-			preload: path.join(__dirname, "index.mjs"),
-			contextIsolation: true,
-			nodeIntegration: false
+			preload: a.join(bn, "index.mjs"),
+			contextIsolation: !0,
+			nodeIntegration: !1
 		},
-		autoHideMenuBar: true
-	});
-	if (app.isPackaged) session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-		callback({ responseHeaders: {
-			...details.responseHeaders,
+		autoHideMenuBar: !0
+	}), t.isPackaged && i.defaultSession.webRequest.onHeadersReceived((e, t) => {
+		t({ responseHeaders: {
+			...e.responseHeaders,
 			"Content-Security-Policy": ["default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'"]
 		} });
-	});
-	if (VITE_DEV_SERVER_URL) {
-		win.loadURL(VITE_DEV_SERVER_URL);
-		win.webContents.openDevTools();
-	} else win.loadFile(path.join(process.env.DIST, "index.html"));
-	win.on("blur", () => {
+	}), xn ? ($.loadURL(xn), $.webContents.openDevTools()) : $.loadFile(a.join(process.env.DIST, "index.html")), $.on("blur", () => {
 		setTimeout(() => {
-			if (win && !win.isDestroyed() && !win.isFocused()) {
-				const focusedWindow = BrowserWindow.getFocusedWindow();
-				if (!focusedWindow || focusedWindow === win) win.focus();
+			if ($ && !$.isDestroyed() && !$.isFocused()) {
+				let t = e.getFocusedWindow();
+				(!t || t === $) && $.focus();
 			}
 		}, 100);
-	});
-	win.on("focus", () => {
-		if (win && win.webContents) win.webContents.focus();
-	});
-	win.on("closed", () => {
-		win = null;
+	}), $.on("focus", () => {
+		$ && $.webContents && $.webContents.focus();
+	}), $.on("closed", () => {
+		$ = null;
 	});
 }
-ipcMain.handle("window:focus", () => {
-	if (win && !win.isDestroyed()) {
-		win.focus();
-		win.webContents.focus();
-		return true;
-	}
-	return false;
-});
-ipcMain.handle("window:is-ready", () => {
-	return win && !win.isDestroyed();
-});
-ipcMain.handle("dialog:showMessageBox", (event, options) => {
-	const focusedWindow = BrowserWindow.getFocusedWindow() || win;
-	return dialog.showMessageBox(focusedWindow, options);
-});
-ipcMain.handle("dialog:showOpenDialog", (event, options) => {
-	const focusedWindow = BrowserWindow.getFocusedWindow() || win;
-	return dialog.showOpenDialog(focusedWindow, options);
-});
-ipcMain.handle("dialog:showSaveDialog", (event, options) => {
-	const focusedWindow = BrowserWindow.getFocusedWindow() || win;
-	return dialog.showSaveDialog(focusedWindow, options);
-});
-app.on("window-all-closed", () => {
-	if (process.platform !== "darwin") {
-		app.quit();
-		win = null;
-	}
-});
-app.whenReady().then(async () => {
-	let prismaOk = false;
+r.handle("window:focus", () => $ && !$.isDestroyed() ? ($.focus(), $.webContents.focus(), !0) : !1), r.handle("window:is-ready", () => $ && !$.isDestroyed()), r.handle("dialog:showMessageBox", (t, r) => {
+	let i = e.getFocusedWindow() || $;
+	return n.showMessageBox(i, r);
+}), r.handle("dialog:showOpenDialog", (t, r) => {
+	let i = e.getFocusedWindow() || $;
+	return n.showOpenDialog(i, r);
+}), r.handle("dialog:showSaveDialog", (t, r) => {
+	let i = e.getFocusedWindow() || $;
+	return n.showSaveDialog(i, r);
+}), t.on("window-all-closed", () => {
+	process.platform !== "darwin" && (t.quit(), $ = null);
+}), t.whenReady().then(async () => {
+	oe(), Q = Nt(new yn({ adapter: new l({ url: process.env.DATABASE_URL }) })), It(Q);
+	let r = !1;
 	try {
-		await container.prisma.$connect();
-		await container.prisma.$queryRaw`PRAGMA journal_mode=WAL`;
-		await container.prisma.$queryRaw`PRAGMA synchronous=NORMAL`;
-		await container.prisma.$queryRaw`PRAGMA cache_size=10000`;
-		await container.prisma.$queryRaw`PRAGMA temp_store=MEMORY`;
-		logger.info("Prisma connected to SQLite successfully");
-		prismaOk = true;
-	} catch (err) {
-		const detail = [
-			`Error: ${err.message || String(err)}`,
-			err.code ? `Code: ${err.code}` : "",
+		await Q.prisma.$connect(), await Q.prisma.$queryRaw`PRAGMA journal_mode=WAL`, await Q.prisma.$queryRaw`PRAGMA synchronous=NORMAL`, await Q.prisma.$queryRaw`PRAGMA cache_size=10000`, await Q.prisma.$queryRaw`PRAGMA temp_store=MEMORY`, D.info("Prisma connected to SQLite successfully"), r = !0;
+	} catch (e) {
+		let r = [
+			`Error: ${e.message || String(e)}`,
+			e.code ? `Code: ${e.code}` : "",
 			`DATABASE_URL: ${process.env.DATABASE_URL || "(not set)"}`,
 			`resourcesPath: ${process.resourcesPath || "(not set)"}`,
-			`appPath: ${app.getAppPath()}`
+			`appPath: ${t.getAppPath()}`
 		].filter(Boolean).join("\n");
-		logger.error({ err }, `Failed to connect to SQLite:\n${detail}`);
+		D.error({ err: e }, `Failed to connect to SQLite:\n${r}`);
 		try {
-			await dialog.showMessageBox({
+			await n.showMessageBox({
 				type: "error",
 				title: "Error de Base de Datos",
 				message: "No se pudo conectar a la base de datos SQLite.",
-				detail: `Revisa que la instalación sea correcta o contacta al administrador.\n\nSi el problema persiste, revisa los logs de la aplicación.`
+				detail: `${e.message || String(e)}\n\nDATABASE_URL: ${process.env.DATABASE_URL || "(not set)"}\n\nSi el problema persiste, contacta al administrador.`
 			});
 		} catch {}
 	}
-	if (prismaOk) {
-		const migrationResult = await runMigrations(container.prisma);
-		if (migrationResult.error) {
-			logger.error({ err: migrationResult.error }, "Migration error");
+	if (r) {
+		let e = await vn(Q.prisma);
+		if (e.error) {
+			D.error({ err: e.error }, "Migration error");
 			try {
-				await dialog.showMessageBox({
+				await n.showMessageBox({
 					type: "error",
 					title: "Error de Migración",
 					message: "No se pudieron aplicar las migraciones de la base de datos.",
-					detail: migrationResult.error
+					detail: e.error
 				});
 			} catch {}
 		}
 	}
-	setupIpcHandlers();
-	container.schedulerService.start();
-	createWindow();
-	app.on("activate", () => {
-		if (BrowserWindow.getAllWindows().length === 0) createWindow();
+	Zt(), Q.schedulerService.start(), Sn(), t.on("activate", () => {
+		e.getAllWindows().length === 0 && Sn();
 	});
 });
 //#endregion

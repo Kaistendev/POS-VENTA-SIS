@@ -8,6 +8,58 @@ import { migrateExactMoneyColumns } from './exactMoneyMigration.js';
 
 const exactMoneyMigrationName = '20261222140000_exact_money';
 
+async function hasExactMoneyMigration(prisma: any): Promise<boolean> {
+  const table = await prisma.$queryRawUnsafe(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '__app_migrations'`,
+  );
+  if (!Array.isArray(table) || table.length === 0) return false;
+  const rows = await prisma.$queryRawUnsafe(
+    `SELECT version FROM "__app_migrations" WHERE version = '${exactMoneyMigrationName}'`,
+  );
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+/**
+ * Older databases from either branch may predate `purchases.paid_amount` or
+ * `supplier_payments`. Add them before the exact-money conversion so the
+ * monetary columns can be normalized together.
+ */
+async function ensureAccountingSchema(prisma: any): Promise<void> {
+  const alreadyExact = await hasExactMoneyMigration(prisma);
+  const moneyType = alreadyExact ? 'INTEGER' : 'REAL';
+
+  const purchaseColumns = await prisma.$queryRawUnsafe(`PRAGMA table_info("purchases")`);
+  const hasPaidAmount = Array.isArray(purchaseColumns)
+    && purchaseColumns.some((column: any) => column.name === 'paid_amount');
+  if (!hasPaidAmount) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "purchases" ADD COLUMN "paid_amount" ${moneyType} NOT NULL DEFAULT 0`,
+    );
+  }
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "supplier_payments" (
+      "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+      "supplier_id" INTEGER NOT NULL,
+      "purchase_id" INTEGER,
+      "amount" ${moneyType} NOT NULL,
+      "note" TEXT,
+      "created_by" INTEGER,
+      "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updated_at" DATETIME NOT NULL
+    )
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "supplier_payments_supplier_id_idx" ON "supplier_payments" ("supplier_id")`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "supplier_payments_purchase_id_idx" ON "supplier_payments" ("purchase_id")`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "supplier_payments_created_at_idx" ON "supplier_payments" ("created_at")`,
+  );
+}
+
 /**
  * Split a SQL script into individual statements.
  * Handles multi-line CREATE TABLE, comments, and trailing semicolons.
@@ -138,6 +190,8 @@ export async function runMigrations(prisma: any): Promise<{ applied: boolean; er
     try {
       let applied = await addDiscountExpiryColumn(prisma);
       if (applied) logger.info('Applied discount expiration migration');
+
+      await ensureAccountingSchema(prisma);
 
       const migrationPath = findExactMoneyMigrationSql();
       if (!migrationPath) throw new Error('Exact-money migration SQL not found');

@@ -17,7 +17,7 @@ const createLegacyDatabase = (databasePath?: string) => {
   const moneyColumns = [
     'price_purchase', 'price_sale', 'opening_amount', 'total_sales', 'closing_amount', 'difference',
     'total', 'subtotal', 'tax_amount', 'discount_total', 'unit_price', 'purchase_price',
-    'discount_value', 'discount_amount', 'final_unit_price', 'total_amount', 'unit_cost',
+    'discount_value', 'discount_amount', 'final_unit_price', 'total_amount', 'paid_amount', 'amount', 'unit_cost',
     'min_purchase_amount', 'value',
   ];
   for (const column of moneyColumns) {
@@ -37,10 +37,12 @@ const createLegacyDatabase = (databasePath?: string) => {
       VALUES (1, 1, 1, 0.3, 0.3, 0, NULL, 36.5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
     INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price, purchase_price, discount_type, discount_value, discount_amount, final_unit_price, created_at, updated_at)
       VALUES (1, 1, 1, 3, 0.1, 0.05, 'PERCENTAGE', 10.5, 0.03, 0.07, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
-    INSERT INTO purchases (id, supplier_id, total_amount, created_at, updated_at)
-      VALUES (1, 1, 3.98, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+    INSERT INTO purchases (id, supplier_id, total_amount, paid_amount, created_at, updated_at)
+      VALUES (1, 1, 3.98, 1.005, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
     INSERT INTO purchase_items (id, purchase_id, product_id, quantity, unit_cost)
       VALUES (1, 1, 1, 4, 0.995);
+    INSERT INTO supplier_payments (id, supplier_id, purchase_id, amount, note, created_at, updated_at)
+      VALUES (1, 1, 1, 2.005, 'Pago', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
     INSERT INTO discounts (id, name, type, value, min_purchase_amount, created_at, updated_at)
       VALUES (1, 'Fijo', 'FIXED_AMOUNT', 2.25, 4.01, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
     INSERT INTO discounts (id, name, type, value, created_at, updated_at)
@@ -82,7 +84,7 @@ describe('exact money migration', () => {
 
     const result = await migrateExactMoneyColumns(fixture.client, migrationSql, backup);
 
-    expect(result).toEqual({ applied: true, backupPath: 'isolated-test-backup.sqlite3', roundedValues: 2 });
+    expect(result).toEqual({ applied: true, backupPath: 'isolated-test-backup.sqlite3', roundedValues: 4 });
     expect(backup).toHaveBeenCalledOnce();
     expect(database.prepare('SELECT price_purchase, price_sale FROM products').get()).toEqual({
       price_purchase: 5,
@@ -105,6 +107,11 @@ describe('exact money migration', () => {
     expect(database.prepare('SELECT value FROM discounts WHERE id = 1').get()).toEqual({ value: 225 });
     expect(database.prepare('SELECT value FROM discounts WHERE id = 2').get()).toEqual({ value: 10_500_000 });
     expect(database.prepare('SELECT unit_cost FROM purchase_items').get()).toEqual({ unit_cost: 100 });
+    expect(database.prepare('SELECT total_amount, paid_amount FROM purchases').get()).toEqual({
+      total_amount: 398,
+      paid_amount: 101,
+    });
+    expect(database.prepare('SELECT amount FROM supplier_payments').get()).toEqual({ amount: 201 });
     expect(database.prepare('SELECT COUNT(*) AS count FROM inventory_movements').get()).toEqual({ count: 1 });
     expect(database.prepare('SELECT COUNT(*) AS count FROM product_discounts').get()).toEqual({ count: 1 });
     expect(database.prepare('SELECT seq FROM sqlite_sequence WHERE name = \'products\'').get()).toEqual({ seq: 17 });
@@ -138,6 +145,8 @@ describe('exact money migration', () => {
 
     expect(database.prepare('SELECT price_sale FROM products').get()).toEqual({ price_sale: 101 });
     expect(database.prepare('SELECT discount_value FROM sale_items').get()).toEqual({ discount_value: 10_500_000 });
+    expect(database.prepare('SELECT paid_amount FROM purchases').get()).toEqual({ paid_amount: 101 });
+    expect(database.prepare('SELECT amount FROM supplier_payments').get()).toEqual({ amount: 201 });
     expect(database.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 

@@ -126,7 +126,7 @@ const prisma = new PrismaClient({
 
 **Empaquetado:** El adaptador evita distribuir el Prisma Query Engine, pero `better-sqlite3` sigue siendo un addon nativo y debe empaquetarse/reconstruirse para Electron.
 
-La URL de la aplicación procede de `DATABASE_URL`; el valor alternativo `file:./dev.sqlite3` de `prisma.config.ts` corresponde al CLI. En desarrollo, `ElectronBackupService` también tiene una ruta propia, por lo que hay que verificar que ambos usen la misma base.
+La URL de la aplicación procede de `DATABASE_URL`; el CLI de Prisma también usa esa variable en desarrollo (por ejemplo `file:./dev.sqlite3`). En desarrollo, `ElectronBackupService` también tiene una ruta propia, por lo que hay que verificar que ambos usen la misma base.
 
 ### 2.6 SQLite con WAL Mode
 
@@ -199,26 +199,28 @@ POS-VENTA-SIS/
 │   ├── backend/                  # Proceso principal Electron
 │   │   ├── index.ts              # Bootstrap, ventana y ciclo de vida
 │   │   ├── ipc.ts                # Fachada de registro IPC
-│   │   ├── ipc/                  # Siete módulos de handlers por dominio
+│   │   ├── ipc/                  # Ocho módulos de handlers por dominio (incluye contabilidad)
 │   │   ├── auth/                 # Sesión, autorización y rate limiting
 │   │   ├── di/                   # Contenedor y registro de dependencias
-│   │   ├── services/             # Lógica de aplicación
+│   │   ├── services/             # Lógica de aplicación (incluye AccountingService)
 │   │   └── utils/                # Migraciones y utilidades IPC
 │   └── frontend/
 │       ├── App.tsx               # Rutas React
 │       ├── preload/index.ts      # contextBridge → window.api
-│       ├── pages/                # 17 páginas React
+│       ├── pages/                # 18 páginas React (incluye Accounting)
 │       ├── components/           # Componentes y layout
 │       ├── hooks/                # Hooks de interfaz
 │       ├── store/                # Stores Zustand
-│       ├── lib/                  # Formateadores y utilidades
+│       ├── lib/                  # Formateadores y utilidades (incluye currency.ts)
 │       └── styles/               # Tema MUI
 ├── prisma/
-│   ├── schema.prisma             # Modelos Prisma
+│   ├── schema.prisma             # Modelos Prisma (16 modelos)
 │   ├── schema.sql                # DDL para inicializar una base vacía
-│   ├── migrations/               # Migraciones Prisma
+│   ├── migrations/               # Migraciones incrementales (incluye exact-money y accounting)
 │   ├── seed.ts                   # Datos de prueba
-├── prisma.config.ts              # Configuración del CLI de Prisma
+├── scripts/
+│   ├── generate-schema.mjs       # Regenera schema.sql desde schema.prisma
+│   └── rebuild-electron.mjs      # Recompila better-sqlite3 para Electron/Node
 ├── vite.config.js                # Configuración de Vite
 ├── electron-builder.config.cjs   # Configuración de empaquetado
 ├── tailwind.config.js            # Configuración de Tailwind
@@ -282,20 +284,21 @@ registerReportHandlers()
 |----------|----------------|
 | `AuthService` | Login, alta inicial de una sola ejecución, cambio de contraseña y recuperación con respuesta, token de un solo uso y mensajes uniformes |
 | `UserService` | CRUD de usuarios + cambio de contraseña admin |
-| `ProductService` | CRUD de productos, control de stock (addStock/removeStock), movimientos de inventario |
+| `ProductService` | CRUD de productos, control de stock (addStock/removeStock), movimientos de inventario. `addStock` con razón `COMPRA` genera automáticamente la cuenta por pagar si el producto tiene proveedor |
 | `SaleService` | Validar cliente, productos, precios persistidos, descuentos e impuestos; recalcular importes y registrar/anular ventas |
-| `CashRegisterService` | Apertura/cierre de caja, cálculo de diferencias (sobrante/faltante) |
+| `CashRegisterService` | Apertura/cierre de caja, cálculo de diferencias (sobrante/faltante), resumen diario |
 | `ClientService` | CRUD de clientes, validación de duplicados (DNI, código, RUC) |
 | `CategoryService` | CRUD de categorías |
 | `DiscountService` | CRUD de descuentos y evaluación de actividad, vencimiento y aplicabilidad |
-| `SupplierService` | CRUD de proveedores |
-| `PurchaseService` | Órdenes de compra, recepción (incrementa stock), cancelación |
-| `SettingsService` | CRUD de configuraciones clave/valor, impuestos |
+| `SupplierService` | CRUD de proveedores + cuentas por pagar: deuda por proveedor, posición de caja, pago FIFO validando saldo disponible, historial de pagos |
+| `PurchaseService` | Órdenes de compra, recepción (incrementa stock), cancelación, datos para factura de compra |
+| `AccountingService` | Resumen contable: saldo disponible (ingresos − pagos), cuentas por pagar consolidadas y proyección de ganancia bruta del inventario |
+| `SettingsService` | CRUD de configuraciones clave/valor, impuestos, tasa de cambio |
 | `DashboardService` | Estadísticas, métricas, caché de dashboard |
 | `BackupService` | Fachada que delega en `ElectronBackupService` |
-| `ReportService` | Generación de reportes (PDF/Excel): ventas, inventario, cierre de caja, tickets |
+| `ReportService` | Generación de reportes (PDF/Excel): ventas, inventario, cierre de caja, tickets, facturas de compra y recibos de pago a proveedor |
 | `CacheService` | Caché en memoria para dashboard (TTL configurable) |
-| `SchedulerService` | Tareas programadas: reporte diario, semanal, backup automático |
+| `SchedulerService` | Tareas programadas: reporte diario/semanal (PDF en `reports/`), backup automático |
 
 #### 4.3.1 Manejo de Errores en Servicios
 
@@ -325,13 +328,15 @@ El `ipcWrapper.ts` captura estos errores y los transforma en respuestas IPC estr
 **Solución:** El archivo `prisma/schema.sql` contiene el DDL completo para una base vacía y se genera con:
 ```bash
 pnpm run db:schema
-# Ejecuta: prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script
+# Ejecuta scripts/generate-schema.mjs sobre una base temporal con `prisma db push`
 ```
+
+El generador `scripts/generate-schema.mjs` normaliza los campos monetarios a `INTEGER`, conserva `AUTOINCREMENT` en las claves primarias enteras y añade la tabla de control `__app_migrations` con la versión `20261222140000_exact_money` aplicada.
 
 El `migrationRunner.ts`:
 1. Si no existe `users`, ejecuta el DDL de `schema.sql` y reconecta Prisma.
-2. Si la base ya está inicializada, añade `expires_at` si falta y ejecuta la conversión monetaria exacta cuando detecta el esquema legado.
-3. La migración monetaria conserva una copia previa y valida/converte los datos antes de cambiar el esquema.
+2. Si la base ya está inicializada, añade `expires_at` si falta, asegura las columnas/tablas contables (`purchases.paid_amount` y `supplier_payments`) y ejecuta la conversión monetaria exacta cuando detecta el esquema legado.
+3. La migración monetaria conserva una copia previa (incluyendo pagos a proveedores), valida y convierte los datos antes de cambiar el esquema.
 
 **⚠️ Importante:** Si se modifica `schema.prisma`, hay que regenerar `schema.sql` con `pnpm run db:schema` y probar la actualización en una copia de la base. No ejecutar migraciones de desarrollo ni borrar bases o respaldos existentes sin una copia verificada.
 
@@ -398,7 +403,7 @@ ipcMain.handle("products:create", wrapIpc(
 
 ### 5.4 Dominios IPC y permisos
 
-`src/backend/ipc.ts` registra módulos separados por dominio. Los canales incluyen autenticación/configuración, dashboard, ventas/caja, clientes/productos/categorías/descuentos, usuarios, proveedores/compras, configuración, movimientos, respaldos, reportes y funciones de ventana/diálogo.
+`src/backend/ipc.ts` registra módulos separados por dominio. Los canales incluyen autenticación/configuración, dashboard, ventas/caja, clientes/productos/categorías/descuentos, proveedores/compras, cuentas por pagar, contabilidad, configuración, movimientos, respaldos, reportes (incluidos factura de compra y recibo de pago) y funciones de ventana/diálogo.
 
 | Operación | Acceso actual resumido |
 |-----------|------------------------|
@@ -406,7 +411,10 @@ ipcMain.handle("products:create", wrapIpc(
 | Lecturas operativas de productos, clientes, ventas y configuración fiscal | Sesión `ADMIN` o `VENDEDOR` |
 | Ventas y flujos operativos | Sesión `ADMIN` o `VENDEDOR`; precios, descuentos, impuestos y totales se validan en backend |
 | Cambios de catálogo/stock, anulaciones, bajas de clientes y tareas administrativas | Solo `ADMIN` |
-| Métricas financieras, caja histórica, compras, reportes y gestión de usuarios | Solo `ADMIN` |
+| Consultas de cuentas por pagar/deuda/pagos de proveedor | Sesión `ADMIN` o `VENDEDOR` |
+| Registro de pagos a proveedor (`suppliers:pay`) | Solo `ADMIN`; valida deuda pendiente, saldo disponible y aplica pagos FIFO |
+| Métricas financieras, caja histórica, compras, contabilidad (`accounting:getSummary`) y reportes | Solo `ADMIN` |
+| Gestión de usuarios | Solo `ADMIN` |
 | Diálogos/utilidades locales | No representan autorización a datos de negocio; cada operación de negocio sigue protegida en el proceso principal |
 
 El preload también declara `modal:create`, `modal:close` y `modal:focus`, pero no se encontraron handlers registrados para esos tres canales; no deben considerarse una funcionalidad disponible.
@@ -441,7 +449,8 @@ El preload también declara `modal:create`, `modal:close` y `modal:focus`, pero 
           ├─ /suppliers     → <Suppliers/>      (solo ADMIN)
           ├─ /purchases     → <Purchases/>      (solo ADMIN)
           ├─ /discounts     → <Discounts/>      (solo ADMIN)
-          └─ /reports       → <Reports/>        (solo ADMIN)
+          ├─ /reports       → <Reports/>        (solo ADMIN)
+          └─ /accounting    → <Accounting/>     (solo ADMIN)
 ```
 
 ### 6.2 Manejo de Sesión
@@ -597,19 +606,20 @@ En `src/infrastructure/persistence/`:
 | `IProductRepository` | `PrismaProductRepository` | `updateStock()` con protección atómica `stock >= quantity` |
 | `ISaleRepository` | `PrismaSaleRepository` | `registerSale()` en transacción: crea venta + items + movimientos + descuenta stock + actualiza caja |
 | `IClientRepository` | `PrismaClientRepository` | Búsqueda por DNI, código, RUC + validación duplicados |
-| `ICashRegisterRepository` | `PrismaCashRegisterRepository` | `close()` con cálculo de diferencia + actualización de estado |
+| `ICashRegisterRepository` | `PrismaCashRegisterRepository` | `close()` con cálculo de diferencia + actualización de estado + `getTotalInflow()`: Σ aperturas + Σ ventas (base del saldo disponible) |
 | `ISettingsRepository` | `PrismaSettingsRepository` | Key-value store con `upsert()` |
 | `ICategoryRepository` | `PrismaCategoryRepository` | `getProductCount()` para proteger borrado |
 | `IAuditLogRepository` | `PrismaAuditLogRepository` | Auditoría de acciones críticas |
 | `IDashboardRepository` | `PrismaDashboardRepository` | Estadísticas agregadas, top products/clients |
-| `ISupplierRepository` | `PrismaSupplierRepository` | Búsqueda por RUC |
-| `IPurchaseRepository` | `PrismaPurchaseRepository` | Transacción de recepción: actualiza stock + registra movimiento |
+| `ISupplierRepository` | `PrismaSupplierRepository` | Búsqueda por RUC + cuentas por pagar: `getOutstandingPurchases`, `getAccountsPayable` (groupBy), `registerPayment`, `applyPaymentToPurchase`, `getTotalPaid`, `getPaymentsByPurchase/ByIds` |
+| `IPurchaseRepository` | `PrismaPurchaseRepository` | Transacción de recepción: actualiza stock + registra movimiento. `createReceivedWithoutStock()` crea la deuda al aumentar stock con razón COMPRA |
+| `IDiscountRepository` | `PrismaDiscountRepository` | Descuentos y aplicabilidad por producto/categoría/monto |
 
 ---
 
 ## 8. Base de Datos
 
-### 8.1 Modelo de Datos (15 modelos Prisma)
+### 8.1 Modelo de Datos (16 modelos Prisma)
 
 ```
 ┌───────────┐     ┌──────────────┐     ┌───────────┐
@@ -677,7 +687,7 @@ En `src/infrastructure/persistence/`:
 └───────────────┘
 ```
 
-El diagrama resume las relaciones principales y no dibuja los dos modelos de descuentos: `discounts` y `product_discounts` (relación entre productos y descuentos). `Discount` incluye vencimiento opcional (`expires_at`).
+El diagrama resume las relaciones principales. Los 16 modelos incluyen además `discounts` y `product_discounts` (descuentos y su relación con productos), `supplier_payments` (pagos a proveedores aplicados FIFO, con `purchase_id` opcional) y las columnas contables `purchases.paid_amount` y `purchases.payment_status`. `Discount` incluye vencimiento opcional (`expires_at`).
 
 Los importes se persisten como unidades menores enteras (`BigInt` en Prisma y `INTEGER` en SQLite), incluyendo precios, líneas de venta/compra, totales y movimientos de caja. Tasas como `exchange_rate` o `tax_rate` y porcentajes no representan centavos. Para bases antiguas, el proceso principal aplica una migración de conversión respaldada; probar siempre con una copia antes de actualizar.
 
@@ -687,8 +697,9 @@ Los importes se persisten como unidades menores enteras (`BigInt` en Prisma y `I
 - `sales`: cash_register_id, client_id, created_at, payment_method
 - `sale_items`: sale_id, product_id
 - `inventory_movements`: product_id, type
-- `purchases`: supplier_id, status, created_at
+- `purchases`: supplier_id, status, payment_status, created_at
 - `purchase_items`: purchase_id, product_id
+- `supplier_payments`: supplier_id, purchase_id, created_at
 - `audit_logs`: user_id, entity, created_at
 - `clients`: name (para búsqueda), dni (único)
 
@@ -733,6 +744,7 @@ await prisma.$transaction(async (tx) => {
 - **Auditoría:** el actor de las operaciones protegidas se deriva de la sesión principal, no de un identificador enviado por el renderer.
 - **Validación:** Zod se usa en los handlers con esquemas definidos y los servicios aplican reglas de negocio; no todos los argumentos IPC tienen esquema Zod.
 - **Archivos y stock:** restauración/eliminación de respaldos valida rutas; la salida de stock se comprueba en el servicio y en persistencia.
+- **Reglas financieras:** los pagos a proveedores solo se registran sobre deuda pendiente de compras recibidas, no exceden la deuda ni el saldo disponible de la empresa, y se aplican FIFO con auditoría del usuario de sesión.
 - **Contenido:** se configura Content-Security-Policy en la aplicación empaquetada. No debe interpretarse como garantía de que toda conexión de red está deshabilitada.
 
 ### 9.2 Rate Limiter
@@ -893,7 +905,7 @@ pnpm run db:schema
 pnpm run dev
 ```
 
-**Atención a las rutas de desarrollo:** `prisma.config.ts` usa `file:./dev.sqlite3` como alternativa para el CLI; `ElectronBackupService` construye la ruta `<proyecto>/prisma/dev.sqlite3` cuando no está empaquetado. Configura y verifica que la app y los respaldos apunten a la misma base. No muevas ni sobrescribas datos existentes sin una copia aislada verificada.
+**Atención a las rutas de desarrollo:** `DATABASE_URL` en `.env` (por ejemplo `file:./dev.sqlite3`) define la base para la app y el CLI; `ElectronBackupService` construye la ruta `<proyecto>/prisma/dev.sqlite3` cuando no está empaquetado. Configura y verifica que la app y los respaldos apunten a la misma base. No muevas ni sobrescribas datos existentes sin una copia aislada verificada.
 
 ### 12.2 Modificar la Base de Datos
 

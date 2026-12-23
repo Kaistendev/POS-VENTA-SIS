@@ -65,6 +65,35 @@ export class PrismaPurchaseRepository implements IPurchaseRepository {
     return fromPrismaMoney(purchase) as unknown as Purchase;
   }
 
+  async createReceivedWithoutStock(data: CreatePurchaseDTO): Promise<Purchase> {
+    const totalAmount = data.items.reduce(
+      (sum, item) => sum + toMinorUnits(item.unit_cost) * BigInt(item.quantity),
+      0n,
+    );
+
+    const purchase = await this.prisma.purchase.create({
+      data: {
+        supplier_id: data.supplier_id,
+        total_amount: totalAmount,
+        paid_amount: 0n,
+        status: 'RECEIVED',
+        payment_status: 'UNPAID',
+        items: {
+          create: data.items.map((item) => ({
+            product_id: item.product_id,
+            quantity: item.quantity,
+            unit_cost: toMinorUnits(item.unit_cost),
+          })),
+        },
+      },
+      include: {
+        supplier: true,
+        items: { include: { product: true } },
+      },
+    });
+    return fromPrismaMoney(purchase) as unknown as Purchase;
+  }
+
   async receive(purchaseId: number): Promise<void> {
     const purchase = await this.prisma.purchase.findUnique({
       where: { id: purchaseId },

@@ -75,6 +75,13 @@ export class PrismaCashRegisterRepository implements ICashRegisterRepository {
     });
   }
 
+  async getTotalInflow(): Promise<number> {
+    const result = await this.prisma.cashRegister.aggregate({
+      _sum: { opening_amount: true, total_sales: true },
+    });
+    return fromMinorUnits(result._sum.opening_amount ?? 0n) + fromMinorUnits(result._sum.total_sales ?? 0n);
+  }
+
   async getDailySummary(registerId: number): Promise<any> {
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);

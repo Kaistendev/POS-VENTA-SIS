@@ -42,31 +42,49 @@
   - Reducir stock (SALIDA - Ventas, Roturas)
   - Alertas de stock bajo automáticas
   - Historial de movimientos por producto
+  - **Generación automática de deuda:** al aumentar stock con razón "Compra", si el producto tiene proveedor se crea una cuenta por pagar por `cantidad × precio de compra`
 - **Categorías:** Organización de productos por categorías.
 - **Búsqueda Avanzada:** Filtrar por nombre, SKU o descripción.
 - **Movimientos de Inventario:** Auditoría completa de entradas y salidas (Solo Admin).
 
-### 5. 👥 Gestión de Clientes
+### 5. 🏭 Proveedores, Compras y Cuentas por Pagar
+- **CRUD de Proveedores** con validación de RUC duplicado.
+- **Órdenes de Compra:** creación, recepción (incrementa stock automáticamente), cancelación.
+- **Cuentas por Pagar:**
+  - Columna de deuda por proveedor en el módulo Proveedores
+  - Pagos totales o parciales con aplicación **FIFO** (compras más antiguas primero)
+  - **Validación de saldo:** solo se puede pagar si la empresa tiene saldo positivo (ingresos por ventas/aperturas − pagos realizados)
+  - Historial completo de pagos en `supplier_payments`
+  - **Factura de compra en PDF:** qué se compró, cuándo y estado de los pagos con historial
+  - **Recibo de pago en PDF** generado automáticamente al registrar un pago
+
+### 6. 🧮 Módulo de Contabilidad (Admin)
+- **Saldo disponible de la empresa:** ingresos históricos (aperturas de caja + ventas) − pagos a proveedores.
+- **Deudas por pagar:** total consolidado y detalle por proveedor con pago directo desde el módulo.
+- **Proyección de ganancias brutas:** ingreso potencial del inventario actual − costo del inventario, con margen %.
+- **Referencia en bolívares:** todos los montos muestran su equivalente usando la tasa de cambio del día configurada en Ajustes (`exchange_rate_usd_ves`).
+
+### 7. 👥 Gestión de Clientes
 - **Gestión de clientes:** Crear y editar para usuarios autenticados; eliminar requiere rol administrador.
 - **Búsqueda Inteligente:** Por DNI, nombre, código o RUC.
 - **Validación de Datos:** Prevención de duplicados.
 - **Historial de Compras:** Seguimiento de ventas por cliente.
 
-### 6. 👤 Gestión de Usuarios y Seguridad
+### 8. 👤 Gestión de Usuarios y Seguridad
 - **Autenticación Segura:** Login con bcrypt.
 - **Control de Roles:** Administrador y Vendedor.
-- **Protección de Rutas:** Los vendedores no pueden acceder a módulos administrativos (Categorías, Usuarios, Movimientos, Cierres, Ajustes).
+- **Protección de Rutas:** Los vendedores no pueden acceder a módulos administrativos (Categorías, Usuarios, Movimientos, Cierres, Descuentos, Reportes, Contabilidad y Ajustes).
 - **Auditoría:** Las operaciones instrumentadas se registran en `audit_logs`; el actor protegido procede de la sesión del proceso principal.
 - **Gestión de Usuarios:** Crear, editar, cambiar contraseña y eliminar usuarios (Solo Admin).
 - **Recuperación de contraseña:** verificación mediante respuesta de seguridad, mensajes no enumerables y limitación de intentos.
 
-### 7. 📑 Compras, descuentos, reportes y respaldos
+### 9. 📑 Compras, descuentos, reportes y respaldos
 - Gestión de proveedores y compras; recibir compras aumenta el stock y registra movimientos.
 - Descuentos activos, aplicabilidad y fecha de vencimiento opcional.
-- Reportes de ventas, inventario y caja exportables en PDF/Excel.
+- Reportes de ventas, inventario, caja, comprobantes, facturas de compra y recibos de pago exportables en PDF/Excel.
 - Respaldos comprimidos, restauración y respaldo programado.
 
-### 8. ⚙️ UI/UX Moderna
+### 10. ⚙️ UI/UX Moderna
 - **Temas Oscuros:** Interfaz elegante con colores suaves.
 - **Sidebar Colapsable:** Con atajo de teclado `Ctrl+B`.
 - **Skeleton Loaders:** Feedback visual durante la carga de datos.
@@ -124,6 +142,8 @@ cd POS-VENTA-SIS
 ```bash
 pnpm install
 ```
+
+> **Nota sobre `better-sqlite3`:** el `postinstall` genera Prisma Client y compila `better-sqlite3` para Electron. Para ejecutar las pruebas con Node (vitest) usa `node scripts/rebuild-electron.mjs restore`; para desarrollo con Electron, `node scripts/rebuild-electron.mjs electron`.
 
 ### 3. Configurar la base de datos de desarrollo
 Define explícitamente `DATABASE_URL` en `.env` para que la aplicación y el servicio de respaldos apunten al mismo archivo. Prisma CLI usa `file:./dev.sqlite3` como alternativa, mientras que `ElectronBackupService` construye `prisma/dev.sqlite3` en desarrollo; verifica las rutas antes de operar sobre datos existentes y no muevas la base sin una copia verificada.
@@ -240,7 +260,7 @@ await window.api.registerSale(saleData, itemsData);
 await window.api.createBackup(label);
 ```
 
-La API agrupa operaciones de autenticación/configuración, dashboard, ventas/caja, catálogo/clientes/descuentos, compras/proveedores, usuarios, respaldos y reportes. Los argumentos de auditoría no se reciben desde la interfaz: el backend deriva el actor de la sesión.
+La API agrupa operaciones de autenticación/configuración, dashboard, ventas/caja, catálogo/clientes/descuentos, compras/proveedores, contabilidad, usuarios, respaldos y reportes. Los argumentos de auditoría no se reciben desde la interfaz: el backend deriva el actor de la sesión. Incluye además `getAccountsPayable`, `getSupplierDebt`, `getSupplierPayments`, `paySupplier`, `getAccountingSummary`, `generatePurchaseInvoice` y `generatePaymentReceipt`.
 
 ---
 
@@ -255,7 +275,8 @@ La API agrupa operaciones de autenticación/configuración, dashboard, ventas/ca
 - **sales** - Ventas
 - **sale_items** - Detalle de ventas
 - **inventory_movements** - Movimientos de inventario
-- **suppliers**, **purchases**, **purchase_items** - Proveedores y compras
+- **suppliers**, **purchases**, **purchase_items** - Proveedores y compras (`paid_amount` para cuentas por pagar)
+- **supplier_payments** - Historial de pagos a proveedores (aplicación FIFO)
 - **discounts**, **product_discounts** - Descuentos y productos aplicables
 - **audit_logs** - Registro de auditoría
 - **settings** - Configuraciones del sistema
@@ -290,6 +311,7 @@ El repositorio contiene módulos de ventas, inventario, clientes, caja, compras,
 | **Seguridad** | ✅ Roles (Admin/Vendedor), Auditoría, Rate Limiting, Validación de contraseñas |
 | **Ventas** | ✅ Funcional (POS, Historial, Caja) |
 | **Inventario** | ✅ Productos, categorías, stock, movimientos, proveedores y compras |
+| **Finanzas** | ✅ Cuentas por pagar + Contabilidad + Facturación de compras |
 | **Reportes y respaldos** | ✅ Exportaciones PDF/Excel y respaldos locales |
 
 ---

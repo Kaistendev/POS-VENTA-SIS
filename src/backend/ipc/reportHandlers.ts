@@ -70,4 +70,40 @@ export function registerReportHandlers() {
     await fs.writeFile(filePath, buffer);
     return { success: true, path: filePath };
   })));
+
+  ipcMain.handle("reports:generatePurchaseInvoice", wrapIpc(requireRole('ADMIN')(async (purchaseId: number) => {
+    const request: import('../../domain/dtos.js').ReportRequestDTO = {
+      type: 'purchase_invoice',
+      format: 'pdf',
+      purchaseId,
+    };
+    const buffer = await $.reportService.generateReport(request);
+    const { filePath, canceled } = await dialog.showSaveDialog({
+      defaultPath: `factura-compra-${purchaseId}-${Date.now()}.pdf`,
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (canceled || !filePath) {
+      return { success: false, message: 'Cancelado por el usuario' };
+    }
+    await fs.writeFile(filePath, buffer);
+    return { success: true, path: filePath };
+  })));
+
+  ipcMain.handle("reports:generatePaymentReceipt", wrapIpc(requireRole('ADMIN')(async (paymentIds: number[]) => {
+    const request: import('../../domain/dtos.js').ReportRequestDTO = {
+      type: 'payment_receipt',
+      format: 'pdf',
+      paymentIds,
+    };
+    const buffer = await $.reportService.generateReport(request);
+    const { filePath, canceled } = await dialog.showSaveDialog({
+      defaultPath: `recibo-pago-${Date.now()}.pdf`,
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (canceled || !filePath) {
+      return { success: false, message: 'Cancelado por el usuario' };
+    }
+    await fs.writeFile(filePath, buffer);
+    return { success: true, path: filePath };
+  })));
 }

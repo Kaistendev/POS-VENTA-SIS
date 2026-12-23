@@ -8,7 +8,7 @@ CREATE TEMP TABLE "__money_migration_sequences" (
 
 INSERT INTO "__money_migration_sequences" ("name", "seq")
 SELECT "name", "seq" FROM "sqlite_sequence"
-WHERE "name" IN ('products', 'cash_registers', 'sales', 'sale_items', 'purchases', 'purchase_items', 'discounts');
+WHERE "name" IN ('products', 'cash_registers', 'sales', 'sale_items', 'purchases', 'purchase_items', 'supplier_payments', 'discounts');
 
 CREATE TABLE "__money_products" (
     "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
@@ -130,6 +130,7 @@ CREATE TABLE "__money_purchases" (
     "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
     "supplier_id" INTEGER NOT NULL,
     "total_amount" INTEGER NOT NULL,
+    "paid_amount" INTEGER NOT NULL DEFAULT 0,
     "status" TEXT NOT NULL DEFAULT 'PENDING',
     "payment_status" TEXT NOT NULL DEFAULT 'UNPAID',
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -138,10 +139,11 @@ CREATE TABLE "__money_purchases" (
 );
 
 INSERT INTO "__money_purchases" (
-    "id", "supplier_id", "total_amount", "status", "payment_status", "created_at", "updated_at"
+    "id", "supplier_id", "total_amount", "paid_amount", "status", "payment_status", "created_at", "updated_at"
 )
 SELECT
     "id", "supplier_id", CAST(ROUND("total_amount" * 100.0 + CASE WHEN "total_amount" >= 0 THEN 0.000000001 ELSE -0.000000001 END, 0) AS INTEGER),
+    CAST(ROUND("paid_amount" * 100.0 + CASE WHEN "paid_amount" >= 0 THEN 0.000000001 ELSE -0.000000001 END, 0) AS INTEGER),
     "status", "payment_status", "created_at", "updated_at"
 FROM "purchases";
 
@@ -158,6 +160,28 @@ CREATE TABLE "__money_purchase_items" (
 INSERT INTO "__money_purchase_items" ("id", "purchase_id", "product_id", "quantity", "unit_cost")
 SELECT "id", "purchase_id", "product_id", "quantity", CAST(ROUND("unit_cost" * 100.0 + CASE WHEN "unit_cost" >= 0 THEN 0.000000001 ELSE -0.000000001 END, 0) AS INTEGER)
 FROM "purchase_items";
+
+CREATE TABLE "__money_supplier_payments" (
+    "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    "supplier_id" INTEGER NOT NULL,
+    "purchase_id" INTEGER,
+    "amount" INTEGER NOT NULL,
+    "note" TEXT,
+    "created_by" INTEGER,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL,
+    CONSTRAINT "supplier_payments_supplier_id_fkey" FOREIGN KEY ("supplier_id") REFERENCES "suppliers" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT "supplier_payments_purchase_id_fkey" FOREIGN KEY ("purchase_id") REFERENCES "purchases" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+INSERT INTO "__money_supplier_payments" (
+    "id", "supplier_id", "purchase_id", "amount", "note", "created_by", "created_at", "updated_at"
+)
+SELECT
+    "id", "supplier_id", "purchase_id",
+    CAST(ROUND("amount" * 100.0 + CASE WHEN "amount" >= 0 THEN 0.000000001 ELSE -0.000000001 END, 0) AS INTEGER),
+    "note", "created_by", "created_at", "updated_at"
+FROM "supplier_payments";
 
 CREATE TABLE "__money_discounts" (
     "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
@@ -192,6 +216,7 @@ FROM "discounts";
 DROP TABLE "sale_items";
 DROP TABLE "sales";
 DROP TABLE "purchase_items";
+DROP TABLE "supplier_payments";
 DROP TABLE "purchases";
 DROP TABLE "products";
 DROP TABLE "cash_registers";
@@ -203,6 +228,7 @@ ALTER TABLE "__money_sales" RENAME TO "sales";
 ALTER TABLE "__money_sale_items" RENAME TO "sale_items";
 ALTER TABLE "__money_purchases" RENAME TO "purchases";
 ALTER TABLE "__money_purchase_items" RENAME TO "purchase_items";
+ALTER TABLE "__money_supplier_payments" RENAME TO "supplier_payments";
 ALTER TABLE "__money_discounts" RENAME TO "discounts";
 
 CREATE UNIQUE INDEX "products_sku_key" ON "products"("sku");
@@ -221,13 +247,17 @@ CREATE INDEX "sale_items_sale_id_idx" ON "sale_items"("sale_id");
 CREATE INDEX "sale_items_product_id_idx" ON "sale_items"("product_id");
 CREATE INDEX "purchases_supplier_id_idx" ON "purchases"("supplier_id");
 CREATE INDEX "purchases_status_idx" ON "purchases"("status");
+CREATE INDEX "purchases_payment_status_idx" ON "purchases"("payment_status");
 CREATE INDEX "purchases_created_at_idx" ON "purchases"("created_at");
 CREATE INDEX "purchase_items_purchase_id_idx" ON "purchase_items"("purchase_id");
 CREATE INDEX "purchase_items_product_id_idx" ON "purchase_items"("product_id");
+CREATE INDEX "supplier_payments_supplier_id_idx" ON "supplier_payments"("supplier_id");
+CREATE INDEX "supplier_payments_purchase_id_idx" ON "supplier_payments"("purchase_id");
+CREATE INDEX "supplier_payments_created_at_idx" ON "supplier_payments"("created_at");
 
 UPDATE "sqlite_sequence"
 SET "seq" = MAX("seq", COALESCE((SELECT "seq" FROM "__money_migration_sequences" WHERE "name" = "sqlite_sequence"."name"), 0))
-WHERE "name" IN ('products', 'cash_registers', 'sales', 'sale_items', 'purchases', 'purchase_items', 'discounts');
+WHERE "name" IN ('products', 'cash_registers', 'sales', 'sale_items', 'purchases', 'purchase_items', 'supplier_payments', 'discounts');
 
 INSERT INTO "sqlite_sequence" ("name", "seq")
 SELECT "name", "seq" FROM "__money_migration_sequences"

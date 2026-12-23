@@ -4,7 +4,7 @@ import { Product, ProductWithRelations } from '../../domain/models.js';
 import { CreateProductDTO, UpdateProductDTO, StockMovementDTO } from '../../domain/dtos.js';
 import { BusinessRuleError } from '../../shared/errors.js';
 import { fromPrismaMoney, toPrismaMoney } from './moneyMappers.js';
-import { toMinorUnits } from '../../shared/moneyCodec.js';
+import { toMinorUnits, fromMinorUnits } from '../../shared/moneyCodec.js';
 
 export class PrismaProductRepository implements IProductRepository {
   constructor(private prisma: PrismaClient) {}
@@ -14,9 +14,9 @@ export class PrismaProductRepository implements IProductRepository {
 
     if (search) {
       where.OR = [
-        { name: { contains: search, mode: 'insensitive' as const } },
-        { sku: { contains: search, mode: 'insensitive' as const } },
-        { description: { contains: search, mode: 'insensitive' as const } },
+        { name: { contains: search } },
+        { sku: { contains: search } },
+        { description: { contains: search } },
       ];
     }
 
@@ -122,4 +122,26 @@ export class PrismaProductRepository implements IProductRepository {
       orderBy: { created_at: 'desc' },
       take: limit,
     });
-  }}
+  }
+
+  async getInventoryValuation(): Promise<{ units_in_stock: number; cost_value: number; potential_revenue: number }> {
+    const products = await this.prisma.product.findMany({
+      select: { stock: true, price_purchase: true, price_sale: true },
+    });
+
+    const round = (n: number) => Math.round(n * 100) / 100;
+    let units = 0;
+    let costValue = 0;
+    let revenue = 0;
+    for (const p of products) {
+      if (p.stock <= 0) continue;
+      units += p.stock;
+      const purchasePrice = fromMinorUnits(p.price_purchase);
+      const salePrice = fromMinorUnits(p.price_sale);
+      costValue += p.stock * purchasePrice;
+      revenue += p.stock * salePrice;
+    }
+
+    return { units_in_stock: units, cost_value: round(costValue), potential_revenue: round(revenue) };
+  }
+}
